@@ -1,0 +1,11 @@
+# Portainer: paste this stack, then set APP_USERNAME and APP_PASSWORD.
+services:
+  subreddit-images:
+    build: .
+    image: subreddit-images:latest
+    ports:
+      - "${PORT:-8080}:8080"
+    environment:
+      APP_USERNAME: ${APP_USERNAME}
+      APP_PASSWORD: ${APP_PASSWORD}
+    restart: unless-stopped
