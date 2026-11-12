@@ -296,7 +296,8 @@
                  pattern="(?:[rR]/)?[A-Za-z0-9_]{2,21}" autocapitalize="off" autocorrect="off"
                  spellcheck="false" placeholder="pics" autocomplete="off">
         </div>
-        <button type="submit">Show images</button>
+        <button id="show" type="submit">Show images</button>
+        <button id="clear" class="secondary" type="button">Clear</button>
       </form>
       <p id="status" role="status"></p>
       <p id="wait" aria-hidden="true"></p>
@@ -324,6 +325,8 @@
     // Pictures live in this tab only. Nothing is written to localStorage,
     // sessionStorage, or a cookie. Closing the tab drops the grid.
     const form = document.querySelector("#finder");
+    const showButton = document.querySelector("#show");
+    const clearButton = document.querySelector("#clear");
     const nameInput = document.querySelector("#name");
     const nameLabel = document.querySelector("#name-label");
     const heading = document.querySelector("#heading");
@@ -358,8 +361,16 @@
     let countdownTimer = null;
 
     document.querySelectorAll('input[name="kind"]').forEach(function (input) {
-      input.addEventListener("change", applyKind);
+      input.addEventListener("change", function () {
+        // A username and a subreddit are different searches. Drop the old
+        // pictures and the page that was about to load.
+        abandonSearch();
+        nameInput.value = "";
+        applyKind();
+      });
     });
+
+    clearButton.addEventListener("click", resetPage);
 
     form.addEventListener("submit", function (event) {
       event.preventDefault();
@@ -428,7 +439,7 @@
       nameInput.minLength = user ? 3 : 2;
       nameInput.maxLength = user ? 22 : 23;
       nameInput.pattern = user
-        ? "(?:[uU]/)?[A-Za-z0-9_-]{3,20}"
+        ? "(?:[uU]/)?[A-Za-z0-9_\\-]{3,20}"
         : "(?:[rR]/)?[A-Za-z0-9_]{2,21}";
     }
 
@@ -436,10 +447,6 @@
       const raw = nameInput.value.trim();
       if (selectedKind() === "user") return raw.replace(/^\/?u\//i, "");
       return raw.replace(/^\/?r\//i, "");
-    }
-
-    function showButton() {
-      return form.querySelector("button");
     }
 
     function clearWaitTimers() {
@@ -477,10 +484,7 @@
       paint();
       stopButton.hidden = false;
       countdownTimer = setInterval(function () {
-        if (search.generation !== loadGeneration) {
-          cancelScheduledLoad();
-          return;
-        }
+        if (search.generation !== loadGeneration) return;
         seconds -= 1;
         if (seconds <= 0) {
           clearInterval(countdownTimer);
@@ -518,7 +522,7 @@
       if (!search || search.generation !== loadGeneration) return;
 
       const paging = !fresh && Boolean(after);
-      showButton().disabled = true;
+      showButton.disabled = true;
       moreButton.disabled = true;
       moreButton.hidden = true;
       stopButton.hidden = false;
@@ -584,7 +588,7 @@
         else moreButton.hidden = !after;
       } finally {
         if (search.generation === loadGeneration) {
-          showButton().disabled = false;
+          showButton.disabled = false;
           moreButton.disabled = false;
           // A countdown still owns the next page. Stop stays up for that wait.
           if (!waitTimer) stopButton.hidden = true;
@@ -605,7 +609,7 @@
         goal: activeSearch.goal,
         limitRetries: 0
       };
-      showButton().disabled = false;
+      showButton.disabled = false;
       moreButton.disabled = false;
       stopButton.hidden = true;
       if (after && images.length) {
@@ -616,7 +620,34 @@
       }
       moreButton.hidden = true;
       statusLine.textContent = "Stopped.";
-      showButton().focus();
+      showButton.focus();
+    }
+
+    function abandonSearch() {
+      cancelScheduledLoad();
+      loadGeneration += 1;
+      activeSearch = null;
+      images = [];
+      after = "";
+      currentIndex = -1;
+      returnTile = null;
+      grid.replaceChildren();
+      heading.textContent = "Reddit images";
+      statusLine.textContent = "";
+      moreButton.hidden = true;
+      moreButton.disabled = false;
+      stopButton.hidden = true;
+      showButton.disabled = false;
+      if (viewer.open) viewer.close();
+    }
+
+    function resetPage() {
+      abandonSearch();
+      nameInput.value = "";
+      const subreddit = document.querySelector('input[name="kind"][value="subreddit"]');
+      if (subreddit) subreddit.checked = true;
+      applyKind();
+      nameInput.focus();
     }
 
     function resetGrid() {
