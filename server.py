@@ -508,8 +508,8 @@ def load_respecting_limit(load):
 def fetch_listing(name, after, kind="subreddit"):
     """Read one page of images for a subreddit or a user's posts.
 
-    Legacy Reddit's listing is requested first. If Reddit blocks that, the
-    public feed for the same target is used. A user search reads submitted
+    The source that answered last is tried first, then the other public
+    source. A user search reads submitted
     posts only, which is where their pictures are. The result is not stored.
     """
     global last_listing_at, listing_source
@@ -537,10 +537,11 @@ def fetch_listing(name, after, kind="subreddit"):
     rss_query = query_string(after, False)
     old_json = lambda: load_json(json_url % (quoted, json_query), missing, refused)
     rss = lambda: load_rss(rss_url % (quoted, rss_query), missing)
+    # The source that worked last is tried first. If that source refuses this
+    # target, the other public source is still tried. A user feed and a
+    # subreddit feed do not always answer on the same address.
     if listing_source == "rss":
-        sources = (("rss", rss),)
-    elif listing_source == "old-json":
-        sources = (("old-json", old_json),)
+        sources = (("rss", rss), ("old-json", old_json))
     else:
         sources = (("old-json", old_json), ("rss", rss))
 

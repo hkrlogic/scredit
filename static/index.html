@@ -359,6 +359,10 @@
     let activeSearch = null;
     let waitTimer = null;
     let countdownTimer = null;
+    // Reddit refuses a second listing if it follows the previous one too closely.
+    // A new search waits out that gap instead of failing and then recovering.
+    let lastListingAt = 0;
+    let listingBusy = false;
 
     document.querySelectorAll('input[name="kind"]').forEach(function (input) {
       input.addEventListener("change", function () {
@@ -469,15 +473,34 @@
       return message.indexOf("limiting requests") !== -1;
     }
 
+    function searchLabel(search) {
+      return (search.user ? "u/" : "r/") + search.name;
+    }
+
+    function showSearchTarget(search) {
+      images = [];
+      after = "";
+      currentIndex = -1;
+      returnTile = null;
+      grid.replaceChildren();
+      heading.textContent = searchLabel(search);
+      moreButton.hidden = true;
+      statusLine.textContent = "";
+      if (viewer.open) viewer.close();
+    }
+
     // The countdown is not a live region. The status line announces once
     // when a page finishes, so a screen reader is not told every second.
-    function scheduleNext(search, retrying) {
+    function scheduleNext(search, retrying, delayMs) {
       clearWaitTimers();
-      let seconds = PAGE_GAP_MS / 1000;
+      const waitFor = typeof delayMs === "number" ? delayMs : PAGE_GAP_MS;
+      let seconds = Math.max(1, Math.ceil(waitFor / 1000));
       const waitLine = document.querySelector("#wait");
+      let lead = "Next page in ";
+      if (retrying) lead = "Trying again in ";
+      else if (!after) lead = "Starting in ";
 
       function paint() {
-        const lead = retrying ? "Trying again in " : "Next page in ";
         waitLine.textContent = lead + seconds + (seconds === 1 ? " second." : " seconds.");
       }
 
@@ -500,7 +523,7 @@
         if (search.generation !== loadGeneration) return;
         waitLine.textContent = "";
         loadImages(false);
-      }, PAGE_GAP_MS);
+      }, waitFor);
     }
 
     async function loadImages(fresh) {
@@ -517,11 +540,27 @@
           goal: MAX_PICTURES,
           limitRetries: 0
         };
+        showSearchTarget(activeSearch);
       }
       const search = activeSearch;
       if (!search || search.generation !== loadGeneration) return;
 
       const paging = !fresh && Boolean(after);
+      if (!paging) {
+        const since = lastListingAt ? Date.now() - lastListingAt : PAGE_GAP_MS;
+        // A listing still in flight has not recorded its finish time yet.
+        // Recheck shortly instead of sending a second request beside it.
+        if (listingBusy || since + 500 < PAGE_GAP_MS) {
+          const remaining = PAGE_GAP_MS - since;
+          const delay = listingBusy ? Math.max(1000, Math.min(PAGE_GAP_MS, remaining)) : remaining;
+          statusLine.textContent = "Reddit needs a short pause between searches.";
+          showButton.disabled = false;
+          scheduleNext(search, false, delay);
+          return;
+        }
+      }
+
+      listingBusy = true;
       showButton.disabled = true;
       moreButton.disabled = true;
       moreButton.hidden = true;
@@ -562,7 +601,7 @@
         for (let index = start; index < images.length; index += 1) addTile(images[index], index);
 
         const count = images.length;
-        const label = (search.user ? "u/" : "r/") + search.name;
+        const label = searchLabel(search);
         heading.textContent = count
           ? label + " · " + count + " " + pictureWord(count)
           : label;
@@ -587,6 +626,8 @@
         if (!paging) resetGrid();
         else moreButton.hidden = !after;
       } finally {
+        listingBusy = false;
+        lastListingAt = Date.now();
         if (search.generation === loadGeneration) {
           showButton.disabled = false;
           moreButton.disabled = false;
