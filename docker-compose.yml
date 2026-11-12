@@ -1,8 +1,9 @@
-# Portainer: paste this stack, then set APP_USERNAME and APP_PASSWORD.
+# Portainer pulls this image. It does not build one.
+# Set APP_USERNAME and APP_PASSWORD as stack environment variables.
 services:
   subreddit-images:
-    build: .
-    image: subreddit-images:latest
+    image: ghcr.io/hkrlogic/scredit:latest
+    pull_policy: always
     ports:
       - "${PORT:-8080}:8080"
     environment:

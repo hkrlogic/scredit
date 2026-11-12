@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>Subreddit images</title>
+  <title>Reddit images</title>
   <style>
     :root {
       color-scheme: light;
@@ -58,6 +58,69 @@
       margin-bottom: 4px;
     }
 
+    .kind {
+      border: 0;
+      margin: 0;
+      padding: 0;
+      display: flex;
+    }
+
+    .kind legend {
+      position: absolute;
+      width: 1px;
+      height: 1px;
+      padding: 0;
+      margin: -1px;
+      overflow: hidden;
+      clip: rect(0, 0, 0, 0);
+      white-space: nowrap;
+      border: 0;
+    }
+
+    .kind label {
+      display: flex;
+      align-items: center;
+      margin: 0;
+      min-height: 44px;
+      padding: 0 14px;
+      background: var(--paper);
+      border: 1px solid var(--line);
+      cursor: pointer;
+    }
+
+    .kind label:first-of-type {
+      border-radius: 6px 0 0 6px;
+    }
+
+    .kind label:last-of-type {
+      border-radius: 0 6px 6px 0;
+      margin-left: -1px;
+    }
+
+    .kind label:has(input:checked) {
+      position: relative;
+      z-index: 1;
+      color: #fff;
+      background: var(--ink);
+      border-color: var(--ink);
+    }
+
+    .kind input {
+      position: absolute;
+      width: 1px;
+      height: 1px;
+      min-height: 0;
+      padding: 0;
+      opacity: 0;
+    }
+
+    .kind input:focus-visible { outline: none; }
+
+    .kind label:focus-within {
+      outline: 3px solid var(--focus);
+      outline-offset: 2px;
+    }
+
     input {
       font: inherit;
       color: inherit;
@@ -96,12 +159,18 @@
       outline-offset: 2px;
     }
 
-    #status {
+    #status,
+    #wait {
       color: var(--muted);
       margin: 12px 0 0;
     }
 
-    #status:empty { display: none; }
+    #wait { margin-top: 4px; }
+
+    #stop { margin-top: 8px; }
+
+    #status:empty,
+    #wait:empty { display: none; }
 
     #grid {
       display: grid;
@@ -201,17 +270,24 @@
 <body>
   <main>
     <header>
-      <h1 id="heading">Subreddit images</h1>
+      <h1 id="heading">Reddit images</h1>
       <form id="finder">
+        <fieldset class="kind">
+          <legend>Search</legend>
+          <label><input type="radio" name="kind" value="subreddit" checked> Subreddit</label>
+          <label><input type="radio" name="kind" value="user"> User</label>
+        </fieldset>
         <div>
-          <label for="subreddit">Subreddit</label>
-          <input id="subreddit" name="subreddit" required minlength="2" maxlength="21"
-                 pattern="[A-Za-z0-9_]{2,21}" autocapitalize="off" autocorrect="off"
+          <label id="name-label" for="name">Subreddit</label>
+          <input id="name" name="name" required minlength="2" maxlength="23"
+                 pattern="(?:[rR]/)?[A-Za-z0-9_]{2,21}" autocapitalize="off" autocorrect="off"
                  spellcheck="false" placeholder="pics" autocomplete="off">
         </div>
         <button type="submit">Show images</button>
       </form>
       <p id="status" role="status"></p>
+      <p id="wait" aria-hidden="true"></p>
+      <button id="stop" class="secondary" type="button" hidden>Stop</button>
     </header>
     <div id="grid"></div>
     <button id="more" class="secondary" type="button" hidden>Load more</button>
@@ -234,11 +310,13 @@
     // Pictures live in this tab only. Nothing is written to localStorage,
     // sessionStorage, or a cookie. Closing the tab drops the grid.
     const form = document.querySelector("#finder");
-    const subredditInput = document.querySelector("#subreddit");
+    const nameInput = document.querySelector("#name");
+    const nameLabel = document.querySelector("#name-label");
     const heading = document.querySelector("#heading");
     const statusLine = document.querySelector("#status");
     const grid = document.querySelector("#grid");
     const moreButton = document.querySelector("#more");
+    const stopButton = document.querySelector("#stop");
     const viewer = document.querySelector("#viewer");
     const viewerImage = document.querySelector("#viewer-img");
     const viewerGroup = document.querySelector("#viewer-group");
@@ -247,19 +325,42 @@
     const prevButton = document.querySelector("#viewer-prev");
     const nextButton = document.querySelector("#viewer-next");
 
+    // Reddit refuses a burst of listing calls. Each call is one page of posts.
+    // The page asks for the next page on its own, waits between calls, and
+    // stops near 200 pictures. Stop cancels the next page and keeps the
+    // pictures already shown. Load more raises that stop and continues.
+    const MAX_PICTURES = 200;
+    const PAGE_GAP_MS = 30000;
+    const RATE_LIMIT_RETRIES = 2;
+
     let images = [];
     let after = "";
     let currentIndex = -1;
     let returnTile = null;
+    let loadGeneration = 0;
+    let activeSearch = null;
+    let waitTimer = null;
+    let countdownTimer = null;
+
+    document.querySelectorAll('input[name="kind"]').forEach(function (input) {
+      input.addEventListener("change", applyKind);
+    });
 
     form.addEventListener("submit", function (event) {
       event.preventDefault();
-      loadImages(false);
+      loadImages(true);
     });
 
     moreButton.addEventListener("click", function () {
-      loadImages(true);
+      if (!activeSearch || !after) return;
+      activeSearch.goal = images.length + MAX_PICTURES;
+      activeSearch.limitRetries = 0;
+      moreButton.hidden = true;
+      statusLine.textContent = "Loading more pictures, one page at a time.";
+      scheduleNext(activeSearch);
     });
+
+    stopButton.addEventListener("click", stopLoading);
 
     prevButton.addEventListener("click", function () { step(-1); });
     nextButton.addEventListener("click", function () { step(1); });
@@ -300,63 +401,229 @@
       if (event.key.startsWith("Arrow")) moveTile(event);
     });
 
-    async function loadImages(append) {
-      const subreddit = subredditInput.value.trim().replace(/^r\//i, "");
-      if (!subreddit) return;
+    function selectedKind() {
+      const checked = document.querySelector('input[name="kind"]:checked');
+      return checked ? checked.value : "subreddit";
+    }
 
-      form.querySelector("button").disabled = true;
+    function applyKind() {
+      const user = selectedKind() === "user";
+      nameLabel.textContent = user ? "Username" : "Subreddit";
+      nameInput.placeholder = user ? "spez" : "pics";
+      nameInput.minLength = user ? 3 : 2;
+      nameInput.maxLength = user ? 22 : 23;
+      nameInput.pattern = user
+        ? "(?:[uU]/)?[A-Za-z0-9_-]{3,20}"
+        : "(?:[rR]/)?[A-Za-z0-9_]{2,21}";
+    }
+
+    function targetName() {
+      const raw = nameInput.value.trim();
+      if (selectedKind() === "user") return raw.replace(/^\/?u\//i, "");
+      return raw.replace(/^\/?r\//i, "");
+    }
+
+    function showButton() {
+      return form.querySelector("button");
+    }
+
+    function clearWaitTimers() {
+      if (waitTimer) clearTimeout(waitTimer);
+      if (countdownTimer) clearInterval(countdownTimer);
+      waitTimer = null;
+      countdownTimer = null;
+    }
+
+    function cancelScheduledLoad() {
+      clearWaitTimers();
+      document.querySelector("#wait").textContent = "";
+    }
+
+    function pictureWord(count) {
+      return count === 1 ? "picture" : "pictures";
+    }
+
+    function isRateLimit(message) {
+      return message.indexOf("limiting requests") !== -1;
+    }
+
+    // The countdown is not a live region. The status line announces once
+    // when a page finishes, so a screen reader is not told every second.
+    function scheduleNext(search, retrying) {
+      clearWaitTimers();
+      let seconds = PAGE_GAP_MS / 1000;
+      const waitLine = document.querySelector("#wait");
+
+      function paint() {
+        const lead = retrying ? "Trying again in " : "Next page in ";
+        waitLine.textContent = lead + seconds + (seconds === 1 ? " second." : " seconds.");
+      }
+
+      paint();
+      stopButton.hidden = false;
+      countdownTimer = setInterval(function () {
+        if (search.generation !== loadGeneration) {
+          cancelScheduledLoad();
+          return;
+        }
+        seconds -= 1;
+        if (seconds <= 0) {
+          clearInterval(countdownTimer);
+          countdownTimer = null;
+          return;
+        }
+        paint();
+      }, 1000);
+      waitTimer = setTimeout(function () {
+        waitTimer = null;
+        clearInterval(countdownTimer);
+        countdownTimer = null;
+        if (search.generation !== loadGeneration) return;
+        waitLine.textContent = "";
+        loadImages(false);
+      }, PAGE_GAP_MS);
+    }
+
+    async function loadImages(fresh) {
+      if (fresh) {
+        const name = targetName();
+        if (!name) return;
+        cancelScheduledLoad();
+        loadGeneration += 1;
+        after = "";
+        activeSearch = {
+          user: selectedKind() === "user",
+          name: name,
+          generation: loadGeneration,
+          goal: MAX_PICTURES,
+          limitRetries: 0
+        };
+      }
+      const search = activeSearch;
+      if (!search || search.generation !== loadGeneration) return;
+
+      const paging = !fresh && Boolean(after);
+      showButton().disabled = true;
       moreButton.disabled = true;
+      moreButton.hidden = true;
+      stopButton.hidden = false;
       statusLine.textContent = "Loading images…";
+      document.querySelector("#wait").textContent = "";
 
-      const params = new URLSearchParams({ sub: subreddit });
-      if (append && after) params.set("after", after);
+      const params = new URLSearchParams(search.user ? { user: search.name } : { sub: search.name });
+      if (paging) params.set("after", after);
 
       try {
         const response = await fetch("/api/list?" + params.toString(), { cache: "no-store" });
         const data = await response.json();
+        if (search.generation !== loadGeneration) return;
+
         if (!response.ok) {
-          statusLine.textContent = data.error || "Could not load images.";
-          if (!append) resetGrid();
+          const message = data.error || "Could not load images.";
+          if (isRateLimit(message) && search.limitRetries < RATE_LIMIT_RETRIES) {
+            search.limitRetries += 1;
+            statusLine.textContent = "Reddit asked for a short wait. This page will be tried again.";
+            scheduleNext(search, true);
+            return;
+          }
+          statusLine.textContent = message;
+          if (!paging) resetGrid();
+          else moreButton.hidden = !after;
           return;
         }
 
-        if (!append) {
+        search.limitRetries = 0;
+        if (!paging) {
           images = [];
           grid.replaceChildren();
         }
         after = data.after || "";
         const start = images.length;
-        images = images.concat(data.images || []);
+        const page = (data.images || []).map(function (image) {
+          const copy = Object.assign({}, image);
+          if (search.user && image.subreddit) copy.place = "r/" + image.subreddit;
+          return copy;
+        });
+        images = images.concat(page);
         for (let index = start; index < images.length; index += 1) addTile(images[index], index);
 
         const count = images.length;
+        const label = (search.user ? "u/" : "r/") + search.name;
         heading.textContent = count
-          ? subreddit + " · " + count + (count === 1 ? " picture" : " pictures")
-          : subreddit;
-        statusLine.textContent = count ? "" : "No pictures in that batch.";
+          ? label + " · " + count + " " + pictureWord(count)
+          : label;
+
+        const keepGoing = Boolean(after) && count < search.goal;
+        if (keepGoing) {
+          statusLine.textContent = count
+            ? "Loaded " + count + " " + pictureWord(count) + ". The next page loads after a short wait."
+            : "No pictures in that batch. Checking the next page after a short wait.";
+          scheduleNext(search);
+          return;
+        }
+
         moreButton.hidden = !after;
+        statusLine.textContent = count ? "" : "No pictures in that batch.";
+        if (count >= search.goal && after) {
+          statusLine.textContent = "Loaded " + count + " pictures. Load more continues from here.";
+        }
       } catch (error) {
+        if (search.generation !== loadGeneration) return;
         statusLine.textContent = "Could not load images.";
-        if (!append) resetGrid();
+        if (!paging) resetGrid();
+        else moreButton.hidden = !after;
       } finally {
-        form.querySelector("button").disabled = false;
-        moreButton.disabled = false;
+        if (search.generation === loadGeneration) {
+          showButton().disabled = false;
+          moreButton.disabled = false;
+          // A countdown still owns the next page. Stop stays up for that wait.
+          if (!waitTimer) stopButton.hidden = true;
+        }
       }
+    }
+
+    function stopLoading() {
+      if (!activeSearch) return;
+      // A new search object lets a response already in flight be ignored.
+      // The pictures on screen stay, and Load more can continue later.
+      cancelScheduledLoad();
+      loadGeneration += 1;
+      activeSearch = {
+        user: activeSearch.user,
+        name: activeSearch.name,
+        generation: loadGeneration,
+        goal: activeSearch.goal,
+        limitRetries: 0
+      };
+      showButton().disabled = false;
+      moreButton.disabled = false;
+      stopButton.hidden = true;
+      if (after && images.length) {
+        moreButton.hidden = false;
+        statusLine.textContent = "Stopped. Load more continues from here.";
+        moreButton.focus();
+        return;
+      }
+      moreButton.hidden = true;
+      statusLine.textContent = "Stopped.";
+      showButton().focus();
     }
 
     function resetGrid() {
       images = [];
       after = "";
       grid.replaceChildren();
-      heading.textContent = "Subreddit images";
+      heading.textContent = "Reddit images";
       moreButton.hidden = true;
+      stopButton.hidden = true;
+      document.querySelector("#wait").textContent = "";
     }
 
     function addTile(image, index) {
       const tile = document.createElement("button");
       tile.type = "button";
       tile.className = "tile";
-      tile.setAttribute("aria-label", image.title);
+      tile.setAttribute("aria-label", image.place ? image.place + ", " + image.title : image.title);
 
       const img = document.createElement("img");
       img.src = imageUrl(image.src);
@@ -364,7 +631,7 @@
       img.loading = "lazy";
 
       const caption = document.createElement("span");
-      caption.textContent = image.title;
+      caption.textContent = image.place ? image.place + " · " + image.title : image.title;
 
       tile.append(img, caption);
       tile.addEventListener("click", function () { openViewer(index); });
@@ -384,7 +651,7 @@
       if (!image) return;
       viewerImage.src = imageUrl(image.src);
       viewerImage.alt = image.title;
-      viewerTitle.textContent = image.title;
+      viewerTitle.textContent = image.place ? image.place + " · " + image.title : image.title;
       viewerGroup.textContent = groupLabel(currentIndex);
       viewerStatus.textContent = "";
       prevButton.disabled = currentIndex <= 0;
@@ -460,56 +727,41 @@
       return [{ description: "Image", accept: { [mime]: extensions } }];
     }
 
-    function promptBrowserSave(image, name) {
-      // A real link click lets the browser open its save prompt. The download
-      // attribute is omitted on purpose: it skips the prompt and writes straight
-      // into the Downloads folder. The file name comes from Content-Disposition.
-      const link = document.createElement("a");
-      const params = new URLSearchParams({ name: name, src: image.src });
-      link.href = "/save?" + params.toString();
-      link.rel = "noopener";
-      document.body.appendChild(link);
-      link.click();
-      link.remove();
-    }
-
     async function saveImage(image) {
       const name = fileName(image);
-      // Chrome and Edge can open Finder or File Explorer directly. That call
-      // has to happen on the click, before any download, or the browser rejects it.
-      if (window.showSaveFilePicker) {
-        let handle;
-        try {
-          handle = await window.showSaveFilePicker({
-            suggestedName: name,
-            startIn: "pictures",
-            types: pickerTypes(name)
-          });
-        } catch (error) {
-          if (error && error.name === "AbortError") return;
-          promptBrowserSave(image, name);
-          return;
-        }
-
-        viewerStatus.textContent = "Saving…";
-        try {
-          const response = await fetch(imageUrl(image.src), { cache: "no-store" });
-          if (!response.ok) {
-            viewerStatus.textContent = "Could not save that image.";
-            return;
-          }
-          const writable = await handle.createWritable();
-          await writable.write(await response.blob());
-          await writable.close();
-          viewerStatus.textContent = "Saved " + handle.name;
-        } catch (error) {
-          viewerStatus.textContent = "Could not save that image.";
-        }
+      // The save window has to open on this click, before the picture is fetched.
+      // A normal download is not used: on a Mac that writes the file and also opens Preview.
+      if (typeof window.showSaveFilePicker !== "function") {
+        viewerStatus.textContent = "Use Chrome or Edge, then click Save, to choose a folder.";
         return;
       }
 
-      // Safari, Firefox, and other browsers use their own save prompt.
-      promptBrowserSave(image, name);
+      let handle;
+      try {
+        handle = await window.showSaveFilePicker({
+          suggestedName: name,
+          types: pickerTypes(name)
+        });
+      } catch (error) {
+        if (error && error.name === "AbortError") return;
+        viewerStatus.textContent = "Could not open the save window.";
+        return;
+      }
+
+      viewerStatus.textContent = "Saving…";
+      try {
+        const response = await fetch(imageUrl(image.src), { cache: "no-store" });
+        if (!response.ok) {
+          viewerStatus.textContent = "Could not save that image.";
+          return;
+        }
+        const writable = await handle.createWritable();
+        await writable.write(await response.blob());
+        await writable.close();
+        viewerStatus.textContent = "Saved " + handle.name;
+      } catch (error) {
+        viewerStatus.textContent = "Could not save that image.";
+      }
     }
   </script>
 </body>

@@ -1,9 +1,10 @@
 #!/usr/bin/env python3
-"""One-page viewer for public subreddit images.
+"""One-page viewer for public Reddit images.
 
 The browser asks for the username and password in APP_USERNAME and
-APP_PASSWORD. Listings are read from legacy Reddit. Image files are
-downloaded through this server so the page can display and save them.
+APP_PASSWORD. Listings are read from legacy Reddit: a subreddit, or the
+posts one user has submitted. Image files are downloaded through this
+server so the page can display and save them.
 """
 
 import base64
@@ -44,9 +45,12 @@ IMAGE_URL = re.compile(
     re.IGNORECASE,
 )
 SUBREDDIT_NAME = re.compile(r"[A-Za-z0-9_]{2,21}")
+# Reddit usernames are 3–20 characters and may include a hyphen.
+USER_NAME = re.compile(r"[A-Za-z0-9_-]{3,20}")
 AFTER_TOKEN = re.compile(r"t3_[a-z0-9]+")
 
-# One listing at a time. Reddit allows roughly one of these calls per minute.
+# One listing at a time. The page waits 30 seconds between pages and stops
+# near 200 pictures. This floor only keeps two clicks from leaving together.
 # Nothing here is written to disk. listing_source only remembers which public
 # Reddit address answered, and it disappears when the process stops.
 listing_lock = threading.Lock()
@@ -109,6 +113,46 @@ def normalize_subreddit(value):
     if not SUBREDDIT_NAME.fullmatch(value):
         raise ListingError("Use a subreddit name such as pics.")
     return value
+
+
+def normalize_username(value):
+    value = (value or "").strip()
+    lowered = value.lower()
+    if lowered.startswith("/u/"):
+        value = value[3:]
+    elif lowered.startswith("u/"):
+        value = value[2:]
+    if not USER_NAME.fullmatch(value):
+        raise ListingError("Use a username such as spez.")
+    return value
+
+
+def subreddit_label(value):
+    """A subreddit name safe to show next to a user's picture, or empty."""
+    value = (value or "").strip()
+    if value.lower().startswith("r/"):
+        value = value[2:]
+    if not SUBREDDIT_NAME.fullmatch(value):
+        return ""
+    return value
+
+
+def subreddit_from_entry(entry, atom):
+    """Subreddit for one feed entry. The link is more reliable than the category.
+
+    A profile post is categorized as u/name. That is the account, not the
+    subreddit, so it is not used as a label.
+    """
+    link = entry.find(atom + "link")
+    href = link.get("href") if link is not None else ""
+    match = re.search(r"/r/([A-Za-z0-9_]{2,21})(?:/|$)", href or "")
+    if match:
+        return match.group(1)
+    category = entry.find(atom + "category")
+    term = category.get("term") if category is not None else ""
+    if term.lower().startswith(("u/", "u_")):
+        return ""
+    return subreddit_label(term)
 
 
 def normalize_after(value):
@@ -220,13 +264,19 @@ def images_from_json(payload):
         group = post.get("name") or ""
         if not AFTER_TOKEN.fullmatch(group):
             group = ""
+        subreddit = subreddit_label(post.get("subreddit"))
         for url in image_urls_from_post(post):
-            images.append({
+            image = {
                 "src": url,
                 "title": title,
                 "name": file_name_for(title, url, used),
                 "group": group,
-            })
+            }
+            # Present on a user search so the page can say which subreddit
+            # the picture was posted in. Omitted when Reddit did not send one.
+            if subreddit:
+                image["subreddit"] = subreddit
+            images.append(image)
     after = data.get("after") or ""
     if after and not AFTER_TOKEN.fullmatch(after):
         after = ""
@@ -263,6 +313,7 @@ def images_from_rss(body):
             if AFTER_TOKEN.fullmatch(token):
                 last_id = token
                 group = token
+        subreddit = subreddit_from_entry(entry, atom)
         urls = urls_from_html(entry.findtext(atom + "content") or "")
         if not urls:
             for tag in ("content", "thumbnail"):
@@ -272,12 +323,15 @@ def images_from_rss(body):
                     urls = [url]
                     break
         for url in urls:
-            images.append({
+            image = {
                 "src": url,
                 "title": title,
                 "name": file_name_for(title, url, used),
                 "group": group,
-            })
+            }
+            if subreddit:
+                image["subreddit"] = subreddit
+            images.append(image)
     return images[:200], last_id
 
 
@@ -365,13 +419,13 @@ def query_string(after, include_raw):
     return urllib.parse.urlencode(query)
 
 
-def load_json(url):
+def load_json(url, missing, refused):
     try:
         final_url, content_type, body = open_url(
             url, listing_headers(), RedditRedirect(), MAX_LISTING_BYTES
         )
     except NotFound:
-        raise ListingError("That subreddit was not found.")
+        raise ListingError(missing)
     if "/login" in final_url or "json" not in content_type.lower():
         raise TryNext("Reddit did not return a listing.")
     try:
@@ -381,11 +435,11 @@ def load_json(url):
     if isinstance(payload, dict) and payload.get("error"):
         if payload.get("error") in (401, 403):
             raise TryNext("Reddit refused the listing.")
-        raise ListingError(payload.get("message") or "Reddit refused that subreddit.")
+        raise ListingError(payload.get("message") or refused)
     return images_from_json(payload)
 
 
-def load_rss(url):
+def load_rss(url, missing):
     headers = listing_headers()
     headers["Accept"] = "application/atom+xml,application/xml,text/xml"
     try:
@@ -393,7 +447,7 @@ def load_rss(url):
             url, headers, RedditRedirect(), MAX_LISTING_BYTES
         )
     except NotFound:
-        raise ListingError("That subreddit was not found.")
+        raise ListingError(missing)
     if "/login" in final_url or "xml" not in content_type.lower():
         raise TryNext("Reddit did not return a feed.")
     try:
@@ -414,24 +468,38 @@ def load_respecting_limit(load):
             raise ListingError("Reddit is limiting requests. Wait a minute, then try again.")
 
 
-def fetch_listing(subreddit, after):
-    """Read one page of images.
+def fetch_listing(name, after, kind="subreddit"):
+    """Read one page of images for a subreddit or a user's posts.
 
     Legacy Reddit's listing is requested first. If Reddit blocks that, the
-    public feed for the same subreddit is used. The result is not stored.
+    public feed for the same target is used. A user search reads submitted
+    posts only, which is where their pictures are. The result is not stored.
     """
     global last_listing_at, listing_source
-    subreddit = normalize_subreddit(subreddit)
     after = normalize_after(after)
-    quoted = urllib.parse.quote(subreddit)
+    if kind == "user":
+        name = normalize_username(name)
+        missing = "That user was not found."
+        refused = "Reddit refused that user."
+        failed = "Could not load images from that user."
+        quoted = urllib.parse.quote(name)
+        json_url = "https://old.reddit.com/user/%s/submitted/.json?%s"
+        rss_url = "https://www.reddit.com/user/%s/submitted/.rss?%s"
+    elif kind == "subreddit":
+        name = normalize_subreddit(name)
+        missing = "That subreddit was not found."
+        refused = "Reddit refused that subreddit."
+        failed = "Could not load images from that subreddit."
+        quoted = urllib.parse.quote(name)
+        json_url = "https://old.reddit.com/r/%s/.json?%s"
+        rss_url = "https://www.reddit.com/r/%s/.rss?%s"
+    else:
+        raise ListingError("Search a subreddit or a user.")
+
     json_query = query_string(after, True)
     rss_query = query_string(after, False)
-    old_json = lambda: load_json(
-        "https://old.reddit.com/r/%s/.json?%s" % (quoted, json_query)
-    )
-    rss = lambda: load_rss(
-        "https://www.reddit.com/r/%s/.rss?%s" % (quoted, rss_query)
-    )
+    old_json = lambda: load_json(json_url % (quoted, json_query), missing, refused)
+    rss = lambda: load_rss(rss_url % (quoted, rss_query), missing)
     if listing_source == "rss":
         sources = (("rss", rss),)
     elif listing_source == "old-json":
@@ -444,11 +512,11 @@ def fetch_listing(subreddit, after):
         if wait > 0:
             time.sleep(wait)
         try:
-            last_error = "Could not load images from that subreddit."
-            for name, load in sources:
+            last_error = failed
+            for source_name, load in sources:
                 try:
                     images, next_after = load_respecting_limit(load)
-                    listing_source = name
+                    listing_source = source_name
                     return {"images": images, "after": next_after}
                 except TryNext as error:
                     last_error = str(error)
@@ -535,9 +603,15 @@ class Handler(BaseHTTPRequestHandler):
             return
         if path.path == "/api/list":
             params = urllib.parse.parse_qs(path.query)
-            sub = (params.get("sub") or [""])[0]
+            sub = (params.get("sub") or [""])[0].strip()
+            user = (params.get("user") or [""])[0].strip()
             after = (params.get("after") or [""])[0]
-            self.send_json(200, fetch_listing(sub, after))
+            if sub and user:
+                raise ListingError("Search a subreddit or a user, not both.")
+            if user:
+                self.send_json(200, fetch_listing(user, after, "user"))
+            else:
+                self.send_json(200, fetch_listing(sub, after, "subreddit"))
             return
         if path.path in ("/img", "/save"):
             params = urllib.parse.parse_qs(path.query)
@@ -571,7 +645,7 @@ class Handler(BaseHTTPRequestHandler):
         body = b"Sign in required."
         self._sent = True
         self.send_response(401)
-        self.send_header("WWW-Authenticate", 'Basic realm="Subreddit images"')
+        self.send_header("WWW-Authenticate", 'Basic realm="Reddit images"')
         self.send_header("Content-Type", "text/plain; charset=utf-8")
         self.send_header("Content-Length", str(len(body)))
         self.send_security_headers()
@@ -616,7 +690,7 @@ def main():
     if not os.path.isfile(STATIC_PAGE):
         sys.exit("Missing %s" % STATIC_PAGE)
     httpd = ThreadingHTTPServer((HOST, PORT), Handler)
-    print("Subreddit images listening on %s:%s" % (HOST, PORT))
+    print("Reddit images listening on %s:%s" % (HOST, PORT))
     httpd.serve_forever()
 
 
