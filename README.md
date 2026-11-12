@@ -11,7 +11,7 @@ The public image is `ghcr.io/hkrlogic/scredit:latest`. A push to `main` publishe
 1. Copy `.env.example` to `.env`.
 2. Set `APP_USERNAME` and `APP_PASSWORD`.
 3. From this folder, run `docker compose up -d`.
-4. Open `http://localhost:8080` and sign in with those values.
+4. Open `http://localhost:8081` and sign in with those values.
 
 To pull the image by itself: `docker pull ghcr.io/hkrlogic/scredit:latest`
 
@@ -22,6 +22,6 @@ Create a stack from `docker-compose.yml`. The stack pulls the image. In the stac
 - `APP_USERNAME`
 - `APP_PASSWORD`
 
-Publish port `8080`. Open `http://<your-host>:8080`. Redeploy the stack to pick up a newer image.
+The stack uses port `8081` on the Docker machine, because `8080` is already taken. Open `http://<your-host>:8081`. Redeploy the stack to pick up a newer image.
 
 Use this on your own network. If you open the port to the internet, put it behind HTTPS so the password is not sent in the clear.
