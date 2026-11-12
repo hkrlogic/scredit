@@ -128,13 +128,53 @@ def normalize_username(value):
 
 
 def subreddit_label(value):
-    """A subreddit name safe to show next to a user's picture, or empty."""
+    """A subreddit name safe to show on a picture, or empty."""
     value = (value or "").strip()
     if value.lower().startswith("r/"):
         value = value[2:]
     if not SUBREDDIT_NAME.fullmatch(value):
         return ""
     return value
+
+
+def username_label(value):
+    """A Reddit username safe to show on a picture, or empty.
+
+    Deleted accounts and unexpected text are left off the page.
+    """
+    value = (value or "").strip()
+    lowered = value.lower()
+    if lowered.startswith("/u/"):
+        value = value[3:]
+    elif lowered.startswith("u/"):
+        value = value[2:]
+    if not USER_NAME.fullmatch(value):
+        return ""
+    return value
+
+
+def subreddits_for_post(post):
+    """The subreddit a picture was posted in, plus a crosspost's original one."""
+    found = []
+
+    def add(raw):
+        name = subreddit_label(raw)
+        if name and name not in found:
+            found.append(name)
+
+    add(post.get("subreddit"))
+    for parent in post.get("crosspost_parent_list") or []:
+        if isinstance(parent, dict):
+            add(parent.get("subreddit"))
+    return found[:6]
+
+
+def attach_credit(image, author, subreddits):
+    if author:
+        image["author"] = author
+    if subreddits:
+        image["subreddits"] = subreddits
+    return image
 
 
 def subreddit_from_entry(entry, atom):
@@ -264,7 +304,6 @@ def images_from_json(payload):
         group = post.get("name") or ""
         if not AFTER_TOKEN.fullmatch(group):
             group = ""
-        subreddit = subreddit_label(post.get("subreddit"))
         for url in image_urls_from_post(post):
             image = {
                 "src": url,
@@ -272,10 +311,7 @@ def images_from_json(payload):
                 "name": file_name_for(title, url, used),
                 "group": group,
             }
-            # Present on a user search so the page can say which subreddit
-            # the picture was posted in. Omitted when Reddit did not send one.
-            if subreddit:
-                image["subreddit"] = subreddit
+            attach_credit(image, username_label(post.get("author")), subreddits_for_post(post))
             images.append(image)
     after = data.get("after") or ""
     if after and not AFTER_TOKEN.fullmatch(after):
@@ -314,6 +350,8 @@ def images_from_rss(body):
                 last_id = token
                 group = token
         subreddit = subreddit_from_entry(entry, atom)
+        author_node = entry.find(atom + "author")
+        author = username_label(author_node.findtext(atom + "name") if author_node is not None else "")
         urls = urls_from_html(entry.findtext(atom + "content") or "")
         if not urls:
             for tag in ("content", "thumbnail"):
@@ -329,8 +367,7 @@ def images_from_rss(body):
                 "name": file_name_for(title, url, used),
                 "group": group,
             }
-            if subreddit:
-                image["subreddit"] = subreddit
+            attach_credit(image, author, [subreddit] if subreddit else [])
             images.append(image)
     return images[:200], last_id
 

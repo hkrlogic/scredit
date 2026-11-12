@@ -245,6 +245,19 @@
 
     #viewer-group:empty { display: none; }
 
+    #viewer-credit {
+      margin: 0 0 4px;
+      font-size: 0.95rem;
+    }
+
+    #viewer-credit:empty { display: none; }
+
+    button.tile .credit {
+      display: block;
+      margin-bottom: 2px;
+      font-weight: 650;
+    }
+
     #viewer-title {
       margin: 0 0 8px;
       display: -webkit-box;
@@ -295,6 +308,7 @@
 
   <dialog id="viewer" aria-label="Picture">
     <img id="viewer-img" alt="">
+    <p id="viewer-credit"></p>
     <p id="viewer-group"></p>
     <p id="viewer-title"></p>
     <p id="viewer-status" role="status"></p>
@@ -319,6 +333,7 @@
     const stopButton = document.querySelector("#stop");
     const viewer = document.querySelector("#viewer");
     const viewerImage = document.querySelector("#viewer-img");
+    const viewerCredit = document.querySelector("#viewer-credit");
     const viewerGroup = document.querySelector("#viewer-group");
     const viewerTitle = document.querySelector("#viewer-title");
     const viewerStatus = document.querySelector("#viewer-status");
@@ -539,12 +554,7 @@
         }
         after = data.after || "";
         const start = images.length;
-        const page = (data.images || []).map(function (image) {
-          const copy = Object.assign({}, image);
-          if (search.user && image.subreddit) copy.place = "r/" + image.subreddit;
-          return copy;
-        });
-        images = images.concat(page);
+        images = images.concat(data.images || []);
         for (let index = start; index < images.length; index += 1) addTile(images[index], index);
 
         const count = images.length;
@@ -619,11 +629,21 @@
       document.querySelector("#wait").textContent = "";
     }
 
+    function creditLine(image) {
+      const parts = [];
+      if (image.author) parts.push("u/" + image.author);
+      (image.subreddits || []).forEach(function (name) {
+        parts.push("r/" + name);
+      });
+      return parts.join(" · ");
+    }
+
     function addTile(image, index) {
       const tile = document.createElement("button");
       tile.type = "button";
       tile.className = "tile";
-      tile.setAttribute("aria-label", image.place ? image.place + ", " + image.title : image.title);
+      const credit = creditLine(image);
+      tile.setAttribute("aria-label", credit ? credit + ", " + image.title : image.title);
 
       const img = document.createElement("img");
       img.src = imageUrl(image.src);
@@ -631,7 +651,13 @@
       img.loading = "lazy";
 
       const caption = document.createElement("span");
-      caption.textContent = image.place ? image.place + " · " + image.title : image.title;
+      if (credit) {
+        const who = document.createElement("span");
+        who.className = "credit";
+        who.textContent = credit;
+        caption.append(who);
+      }
+      caption.append(document.createTextNode(image.title));
 
       tile.append(img, caption);
       tile.addEventListener("click", function () { openViewer(index); });
@@ -651,7 +677,8 @@
       if (!image) return;
       viewerImage.src = imageUrl(image.src);
       viewerImage.alt = image.title;
-      viewerTitle.textContent = image.place ? image.place + " · " + image.title : image.title;
+      viewerCredit.textContent = creditLine(image);
+      viewerTitle.textContent = image.title;
       viewerGroup.textContent = groupLabel(currentIndex);
       viewerStatus.textContent = "";
       prevButton.disabled = currentIndex <= 0;
