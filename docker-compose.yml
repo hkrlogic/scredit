@@ -1,5 +1,6 @@
 # Portainer pulls this image. It does not build one.
 # Set APP_USERNAME and APP_PASSWORD as stack environment variables.
+# Sign in to Reddit on the page after the container is running.
 services:
   subreddit-images:
     image: ghcr.io/hkrlogic/scredit:latest

@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
-"""One-page viewer for public Reddit images.
+"""One-page viewer for Reddit images.
 
 The browser asks for the username and password in APP_USERNAME and
-APP_PASSWORD. Listings are read from legacy Reddit: a subreddit, or the
-posts one user has submitted. Image files are downloaded through this
-server so the page can display and save them.
+APP_PASSWORD. Listings are read after someone signs in to Reddit on this
+page. The Reddit session stays on the server. Image files are downloaded
+through this server so the page can display and save them.
 """
 
 import base64
@@ -51,11 +51,9 @@ AFTER_TOKEN = re.compile(r"t3_[a-z0-9]+")
 
 # One listing at a time. The page waits 30 seconds between pages and stops
 # near 200 pictures. This floor only keeps two clicks from leaving together.
-# Nothing here is written to disk. listing_source only remembers which public
-# Reddit address answered, and it disappears when the process stops.
+# The account token stays in memory. Nothing here is written to disk.
 listing_lock = threading.Lock()
 last_listing_at = 0.0
-listing_source = None
 
 BROWSER_HEADERS = {
     "User-Agent": (
@@ -85,6 +83,14 @@ class RateLimit(Exception):
     def __init__(self, seconds):
         super().__init__("rate limit")
         self.seconds = seconds
+
+
+class AuthRejected(Exception):
+    """Reddit refused the account token or session cookie."""
+
+
+class SignedOut(ListingError):
+    """The saved Reddit sign-in was rejected and has been cleared."""
 
 
 def required_env(name):
@@ -373,12 +379,14 @@ def images_from_rss(body):
 
 
 class RedditRedirect(urllib.request.HTTPRedirectHandler):
-    """Follow only Reddit hosts. A login wall means this endpoint will not work."""
+    """Follow only Reddit hosts. A login wall means the account session was refused."""
 
     def redirect_request(self, req, fp, code, msg, headers, newurl):
         parts = urllib.parse.urlsplit(newurl)
         host = (parts.hostname or "").lower()
-        if host not in REDDIT_HOSTS or "/login" in parts.path:
+        if "/login" in parts.path:
+            raise AuthRejected()
+        if host not in REDDIT_HOSTS:
             raise TryNext("Reddit did not return the listing.")
         return super().redirect_request(req, fp, code, msg, headers, newurl)
 
@@ -415,10 +423,23 @@ def open_url(url, headers, redirect_handler, limit):
     except TryNext:
         raise
     except urllib.error.HTTPError as error:
+        if error.code == 401:
+            error.close()
+            raise AuthRejected()
         if error.code == 429:
             raise RateLimit(wait_seconds(error.headers))
         if error.code == 404:
+            error.close()
             raise NotFound()
+        if error.code == 403:
+            content_type = ""
+            if error.headers is not None:
+                content_type = error.headers.get("Content-Type", "")
+            error.close()
+            # A JSON refusal is a private or missing listing. An HTML 403 is
+            # the block page Reddit shows when the sign-in is not accepted.
+            if "json" not in content_type.lower():
+                raise AuthRejected()
         raise TryNext("Reddit returned %s." % error.code)
     except urllib.error.URLError:
         raise ListingError("Could not reach Reddit.")
@@ -456,22 +477,26 @@ def query_string(after, include_raw):
     return urllib.parse.urlencode(query)
 
 
-def load_json(url, missing, refused):
+def load_json(url, missing, refused, headers=None):
     try:
         final_url, content_type, body = open_url(
-            url, listing_headers(), RedditRedirect(), MAX_LISTING_BYTES
+            url, headers or listing_headers(), RedditRedirect(), MAX_LISTING_BYTES
         )
     except NotFound:
         raise ListingError(missing)
-    if "/login" in final_url or "json" not in content_type.lower():
+    if "/login" in final_url:
+        raise AuthRejected()
+    if "json" not in content_type.lower():
         raise TryNext("Reddit did not return a listing.")
     try:
         payload = json.loads(body.decode("utf-8"))
     except (UnicodeDecodeError, json.JSONDecodeError):
         raise TryNext("Reddit did not return a listing.")
     if isinstance(payload, dict) and payload.get("error"):
-        if payload.get("error") in (401, 403):
-            raise TryNext("Reddit refused the listing.")
+        if payload.get("error") == 401:
+            raise AuthRejected()
+        if payload.get("error") == 403:
+            raise ListingError(refused)
         raise ListingError(payload.get("message") or refused)
     return images_from_json(payload)
 
@@ -505,61 +530,350 @@ def load_respecting_limit(load):
             raise ListingError("Reddit is limiting requests. Wait a minute, then try again.")
 
 
+# A script app in the environment is optional. The page sign-in is the
+# normal way in. The session cookie is a password for that Reddit account:
+# it is kept on this server, sent only to Reddit, and never logged.
+OAUTH_ENV = (
+    "REDDIT_CLIENT_ID",
+    "REDDIT_CLIENT_SECRET",
+    "REDDIT_USERNAME",
+    "REDDIT_PASSWORD",
+)
+TOKEN_URL = "https://www.reddit.com/api/v1/access_token"
+DATA_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "data")
+SESSION_FILE = os.path.join(DATA_DIR, "reddit-session")
+# ASCII only, so a pasted cookie cannot add another header or another cookie.
+SESSION_VALUE = re.compile(r"[A-Za-z0-9._~+/=,%-]{20,4096}")
+# One token for the page's sign-in and sign-out posts. It is not the Reddit cookie.
+APP_CSRF = secrets.token_urlsafe(32)
+LOGIN_LIMIT = 8
+LOGIN_WINDOW = 60.0
+
+
+def env_value(name):
+    return os.environ.get(name, "").strip()
+
+
+def header_safe(value, label):
+    """Reject values that could break out of an HTTP header."""
+    if not value or any(char in value for char in "\r\n"):
+        raise ListingError("%s is not usable." % label)
+    return value
+
+
+def normalize_session(raw):
+    """The reddit_session cookie value, with a pasted name prefix removed."""
+    raw = (raw or "").strip().strip('"').strip("'")
+    if raw.lower().startswith("reddit_session="):
+        raw = raw.split("=", 1)[1].strip()
+    raw = raw.rstrip(";")
+    if not SESSION_VALUE.fullmatch(raw):
+        raise ListingError(
+            "Paste only the reddit_session cookie value from a browser "
+            "where you are signed in to Reddit."
+        )
+    return raw
+
+
+class AccountStore:
+    """The Reddit sign-in for this server.
+
+    The cookie lives in memory and, when the disk allows it, in a private
+    file so a restart keeps the sign-in. The browser never stores it.
+    """
+
+    def __init__(self):
+        self._lock = threading.Lock()
+        self._session = ""
+        self._attempts = []
+        self._load()
+
+    def signed_in(self):
+        with self._lock:
+            return bool(self._session)
+
+    def session(self):
+        with self._lock:
+            if not self._session:
+                raise ListingError("Sign in to Reddit to load images.")
+            return self._session
+
+    def allow_attempt(self):
+        """Stop a burst of sign-in posts. The cookie is not recorded here."""
+        now = time.time()
+        with self._lock:
+            self._attempts = [stamp for stamp in self._attempts if now - stamp < LOGIN_WINDOW]
+            if len(self._attempts) >= LOGIN_LIMIT:
+                return False
+            self._attempts.append(now)
+            return True
+
+    def sign_in(self, raw):
+        value = normalize_session(raw)
+        with self._lock:
+            self._session = value
+            return self._write(value)
+
+    def sign_out(self):
+        with self._lock:
+            self._session = ""
+            self._erase()
+
+    def _load(self):
+        try:
+            with open(SESSION_FILE, "r", encoding="utf-8") as handle:
+                raw = handle.read()
+        except OSError:
+            return
+        try:
+            self._session = normalize_session(raw)
+        except ListingError:
+            self._session = ""
+
+    def _write(self, value):
+        try:
+            os.makedirs(DATA_DIR, exist_ok=True)
+            os.chmod(DATA_DIR, 0o700)
+            temporary = SESSION_FILE + ".tmp"
+            descriptor = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+            try:
+                os.write(descriptor, value.encode("utf-8"))
+            finally:
+                os.close(descriptor)
+            os.chmod(temporary, 0o600)
+            os.replace(temporary, SESSION_FILE)
+            return True
+        except OSError:
+            return False
+
+    def _erase(self):
+        try:
+            os.remove(SESSION_FILE)
+        except OSError:
+            return
+
+
+account = AccountStore()
+
+
+def reddit_auth_mode():
+    """Which sign-in to use: a script app, or the account signed in on the page."""
+    present = [name for name in OAUTH_ENV if env_value(name)]
+    if len(present) == len(OAUTH_ENV):
+        return "oauth"
+    if account.signed_in():
+        return "session"
+    if present:
+        missing = [name for name in OAUTH_ENV if name not in present]
+        raise ListingError(
+            "The Reddit script app settings are incomplete. Also set %s, "
+            "or remove them and sign in on the page."
+            % ", ".join(missing)
+        )
+    raise ListingError("Sign in to Reddit to load images.")
+
+
+def oauth_user_agent():
+    """The API user agent Reddit asks apps to send. This is not a browser."""
+    username = env_value("REDDIT_USERNAME")
+    if not USER_NAME.fullmatch(username):
+        username = "unknown"
+    return "server:scredit:1.0 (by /u/%s)" % username
+
+
+class RefuseRedirect(urllib.request.HTTPRedirectHandler):
+    """The token request must not follow a redirect to a login page."""
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        raise ListingError("Reddit did not accept the account sign-in.")
+
+
+def request_access_token():
+    """Exchange the script app password for a short-lived read token.
+
+    The password is posted only to Reddit's token address. Two-factor
+    accounts should use the sign-in form on the page.
+    """
+    client_id = header_safe(env_value("REDDIT_CLIENT_ID"), "REDDIT_CLIENT_ID")
+    client_secret = header_safe(env_value("REDDIT_CLIENT_SECRET"), "REDDIT_CLIENT_SECRET")
+    username = header_safe(env_value("REDDIT_USERNAME"), "REDDIT_USERNAME")
+    password = header_safe(env_value("REDDIT_PASSWORD"), "REDDIT_PASSWORD")
+    basic = base64.b64encode(("%s:%s" % (client_id, client_secret)).encode("utf-8")).decode("ascii")
+    form = urllib.parse.urlencode({
+        "grant_type": "password",
+        "username": username,
+        "password": password,
+        # read is enough to list posts. The token cannot post or vote.
+        "scope": "read",
+    }).encode("utf-8")
+    headers = {
+        "Authorization": "Basic " + basic,
+        "Content-Type": "application/x-www-form-urlencoded",
+        "Accept": "application/json",
+        "User-Agent": oauth_user_agent(),
+    }
+    request = urllib.request.Request(TOKEN_URL, data=form, headers=headers, method="POST")
+    opener = urllib.request.build_opener(RefuseRedirect())
+    try:
+        try:
+            with opener.open(request, timeout=20) as response:
+                body = read_limited(response, 400_000)
+        except urllib.error.HTTPError as error:
+            try:
+                body = read_limited(error, 400_000)
+            finally:
+                error.close()
+    except ListingError:
+        # A block page is large, and a redirect never includes a token.
+        raise ListingError("Reddit did not accept the account sign-in.")
+    except urllib.error.URLError:
+        raise ListingError("Could not reach Reddit to sign in.")
+    return token_from_body(body)
+
+
+def token_from_body(body):
+    try:
+        payload = json.loads(body.decode("utf-8"))
+    except (UnicodeDecodeError, json.JSONDecodeError):
+        raise ListingError("Reddit did not accept the account sign-in.")
+    if not isinstance(payload, dict):
+        raise ListingError("Reddit did not accept the account sign-in.")
+    token = payload.get("access_token")
+    if isinstance(token, str) and token and not any(char in token for char in "\r\n "):
+        try:
+            lifetime = float(payload.get("expires_in") or 3600)
+        except (TypeError, ValueError):
+            lifetime = 3600
+        return token, lifetime
+    error = payload.get("error")
+    if error == "invalid_grant":
+        raise ListingError(
+            "Reddit rejected that username or password. An account with "
+            "two-factor authentication should use the sign-in form on the page."
+        )
+    if error == "invalid_client":
+        raise ListingError("Reddit rejected the script app id or secret.")
+    if error == "unauthorized_client":
+        raise ListingError(
+            "Only a Reddit script app can sign in with a password. Use the sign-in form on the page."
+        )
+    raise ListingError("Reddit did not accept the account sign-in.")
+
+
+class TokenCache:
+    """One OAuth token for this process. It is dropped on exit."""
+
+    def __init__(self):
+        self._lock = threading.Lock()
+        self._token = ""
+        self._expires_at = 0.0
+
+    def invalidate(self):
+        with self._lock:
+            self._token = ""
+            self._expires_at = 0.0
+
+    def bearer(self):
+        with self._lock:
+            if self._token and time.time() < self._expires_at:
+                return self._token
+            token, lifetime = request_access_token()
+            # Refresh a minute early so a listing does not start on a dead token.
+            self._token = token
+            self._expires_at = time.time() + max(lifetime - 60, 30)
+            return self._token
+
+
+token_cache = TokenCache()
+
+
+def reddit_listing_headers(mode):
+    """Headers for one signed-in listing request. No cookie is sent to the API."""
+    if mode == "oauth":
+        return {
+            "User-Agent": oauth_user_agent(),
+            "Accept": "application/json",
+            "Authorization": "Bearer " + token_cache.bearer(),
+        }
+    if mode == "session":
+        headers = dict(BROWSER_HEADERS)
+        headers["Accept"] = "application/json"
+        headers["Cookie"] = "reddit_session=" + account.session()
+        return headers
+    raise ListingError("Reddit account is not configured.")
+
+
+def listing_url(mode, kind, quoted, after):
+    query = query_string(after, True)
+    if mode == "oauth" and kind == "user":
+        return "https://oauth.reddit.com/user/%s/submitted?%s" % (quoted, query)
+    if mode == "oauth" and kind == "subreddit":
+        return "https://oauth.reddit.com/r/%s/hot?%s" % (quoted, query)
+    if mode == "session" and kind == "user":
+        return "https://old.reddit.com/user/%s/submitted/.json?%s" % (quoted, query)
+    if mode == "session" and kind == "subreddit":
+        return "https://old.reddit.com/r/%s/.json?%s" % (quoted, query)
+    raise ListingError("Search a subreddit or a user.")
+
+
+def signed_out_message(mode):
+    if mode == "session":
+        return "Reddit rejected that sign-in. Sign in again."
+    return (
+        "Reddit rejected the account sign-in. Check the script app "
+        "username and password, then restart the app."
+    )
+
+
 def fetch_listing(name, after, kind="subreddit"):
     """Read one page of images for a subreddit or a user's posts.
 
-    The source that answered last is tried first, then the other public
-    source. A user search reads submitted
-    posts only, which is where their pictures are. The result is not stored.
+    The request is signed in as the configured Reddit account. A user
+    search reads submitted posts only, which is where their pictures are.
+    The result is not stored.
     """
-    global last_listing_at, listing_source
+    global last_listing_at
+    mode = reddit_auth_mode()
     after = normalize_after(after)
     if kind == "user":
         name = normalize_username(name)
         missing = "That user was not found."
         refused = "Reddit refused that user."
         failed = "Could not load images from that user."
-        quoted = urllib.parse.quote(name)
-        json_url = "https://old.reddit.com/user/%s/submitted/.json?%s"
-        rss_url = "https://www.reddit.com/user/%s/submitted/.rss?%s"
     elif kind == "subreddit":
         name = normalize_subreddit(name)
         missing = "That subreddit was not found."
         refused = "Reddit refused that subreddit."
         failed = "Could not load images from that subreddit."
-        quoted = urllib.parse.quote(name)
-        json_url = "https://old.reddit.com/r/%s/.json?%s"
-        rss_url = "https://www.reddit.com/r/%s/.rss?%s"
     else:
         raise ListingError("Search a subreddit or a user.")
 
-    json_query = query_string(after, True)
-    rss_query = query_string(after, False)
-    old_json = lambda: load_json(json_url % (quoted, json_query), missing, refused)
-    rss = lambda: load_rss(rss_url % (quoted, rss_query), missing)
-    # The source that worked last is tried first. If that source refuses this
-    # target, the other public source is still tried. A user feed and a
-    # subreddit feed do not always answer on the same address.
-    if listing_source == "rss":
-        sources = (("rss", rss), ("old-json", old_json))
-    else:
-        sources = (("old-json", old_json), ("rss", rss))
+    url = listing_url(mode, kind, urllib.parse.quote(name), after)
+
+    def load():
+        return load_json(url, missing, refused, reddit_listing_headers(mode))
 
     with listing_lock:
         wait = 1.1 - (time.time() - last_listing_at)
         if wait > 0:
             time.sleep(wait)
         try:
-            last_error = failed
-            for source_name, load in sources:
-                try:
-                    images, next_after = load_respecting_limit(load)
-                    listing_source = source_name
-                    return {"images": images, "after": next_after}
-                except TryNext as error:
-                    last_error = str(error)
-                    continue
-            raise ListingError(last_error)
+            try:
+                images, next_after = load_respecting_limit(load)
+            except AuthRejected:
+                if mode == "oauth":
+                    # The hour-long token may have expired between the check and the call.
+                    token_cache.invalidate()
+                    try:
+                        images, next_after = load_respecting_limit(load)
+                    except AuthRejected:
+                        raise ListingError(signed_out_message(mode))
+                else:
+                    account.sign_out()
+                    raise SignedOut(signed_out_message(mode))
+            except TryNext as error:
+                raise ListingError(str(error) or failed)
+            return {"images": images, "after": next_after}
         finally:
             last_listing_at = time.time()
 
@@ -572,10 +886,31 @@ def full_size_url(url):
     return urllib.parse.urlunsplit(("https", "i.redd.it", parts.path, "", ""))
 
 
-def read_image(url):
+def session_cookie_for_images():
+    """Send the browser session only when that is the configured sign-in."""
+    try:
+        if reddit_auth_mode() != "session":
+            return ""
+        return account.session()
+    except ListingError:
+        return ""
+
+
+def image_headers(url):
     headers = dict(BROWSER_HEADERS)
     headers["Accept"] = "image/avif,image/webp,image/*,*/*;q=0.8"
     headers["Referer"] = "https://old.reddit.com/"
+    host = (urllib.parse.urlsplit(url).hostname or "").lower()
+    # The session cookie stays on Reddit's own image hosts. Imgur never gets it.
+    if host.endswith(".redd.it") or host == "reddit.com" or host.endswith(".reddit.com"):
+        cookie = session_cookie_for_images()
+        if cookie:
+            headers["Cookie"] = "reddit_session=" + cookie
+    return headers
+
+
+def read_image(url):
+    headers = image_headers(url)
     try:
         final_url, content_type, body = open_url(
             url, headers, ImageRedirect(), MAX_IMAGE_BYTES
@@ -602,7 +937,7 @@ def fetch_image(url):
     for candidate in candidates:
         try:
             return read_image(candidate)
-        except (TryNext, RateLimit, ListingError):
+        except (TryNext, RateLimit, ListingError, AuthRejected):
             continue
     raise ListingError("Could not download that image.")
 
@@ -617,14 +952,26 @@ class Handler(BaseHTTPRequestHandler):
         sys.stdout.write("%s %s\n" % (self.command, path))
 
     def do_GET(self):
+        self._dispatch(self.handle_get)
+
+    def do_POST(self):
+        self._dispatch(self.handle_post)
+
+    def _dispatch(self, handle):
         self._sent = False
         try:
-            self.handle_get()
+            handle()
         except (BrokenPipeError, ConnectionResetError):
             return
+        except SignedOut as error:
+            if not self._sent:
+                self.send_json(400, {"error": str(error), "signedIn": False})
         except ListingError as error:
             if not self._sent:
                 self.send_json(400, {"error": str(error)})
+        except AuthRejected:
+            if not self._sent:
+                self.send_json(400, {"error": "Reddit rejected the account sign-in."})
         except Exception:
             traceback.print_exc()
             if not self._sent:
@@ -638,6 +985,10 @@ class Handler(BaseHTTPRequestHandler):
         path = urllib.parse.urlsplit(self.path)
         if path.path in ("/", "/index.html"):
             self.send_page()
+            return
+        if path.path == "/api/account":
+            # The token lets the page post a sign-in. It is not the Reddit cookie.
+            self.send_json(200, {"signedIn": account.signed_in(), "csrf": APP_CSRF})
             return
         if path.path == "/api/list":
             params = urllib.parse.parse_qs(path.query)
@@ -665,6 +1016,58 @@ class Handler(BaseHTTPRequestHandler):
             self.send_bytes(200, mime, body, extra)
             return
         self.send_json(404, {"error": "Not found."})
+
+    def handle_post(self):
+        if not self.authorized():
+            self.send_unauthorized()
+            return
+        if not self.origin_ok():
+            self.send_json(400, {"error": "Reload the page and try again."})
+            return
+        payload = self.read_json()
+        if not csrf_ok(payload.get("csrf")):
+            self.send_json(400, {"error": "Reload the page and try again."})
+            return
+        path = urllib.parse.urlsplit(self.path).path
+        if path == "/api/account/login":
+            if not account.allow_attempt():
+                self.send_json(429, {"error": "Too many sign-in attempts. Wait a minute."})
+                return
+            saved = account.sign_in(payload.get("session") or "")
+            self.send_json(200, {"signedIn": True, "saved": saved})
+            return
+        if path == "/api/account/logout":
+            account.sign_out()
+            self.send_json(200, {"signedIn": False})
+            return
+        self.send_json(404, {"error": "Not found."})
+
+    def origin_ok(self):
+        """A sign-in post must come from this page, not another site."""
+        origin = self.headers.get("Origin", "")
+        host = self.headers.get("Host", "")
+        if not origin or not host:
+            return False
+        return urllib.parse.urlsplit(origin).netloc == host
+
+    def read_json(self):
+        content_type = (self.headers.get("Content-Type") or "").split(";")[0].strip().lower()
+        if content_type != "application/json":
+            raise ListingError("Reload the page and try again.")
+        try:
+            length = int(self.headers.get("Content-Length", "0"))
+        except ValueError:
+            raise ListingError("Reload the page and try again.")
+        if length < 2 or length > 8192:
+            raise ListingError("That sign-in was not accepted.")
+        raw = self.rfile.read(length)
+        try:
+            payload = json.loads(raw.decode("utf-8"))
+        except (UnicodeDecodeError, json.JSONDecodeError):
+            raise ListingError("That sign-in was not accepted.")
+        if not isinstance(payload, dict):
+            raise ListingError("That sign-in was not accepted.")
+        return payload
 
     def authorized(self):
         header = self.headers.get("Authorization", "")
@@ -724,11 +1127,31 @@ class Handler(BaseHTTPRequestHandler):
         )
 
 
+def csrf_ok(token):
+    if not isinstance(token, str) or len(token) != len(APP_CSRF):
+        return False
+    return secrets.compare_digest(token, APP_CSRF)
+
+
+def auth_summary():
+    """A startup line that names the sign-in method and never the secret."""
+    try:
+        mode = reddit_auth_mode()
+    except ListingError:
+        return "signed out"
+    if mode == "oauth":
+        return "script app"
+    if mode == "session":
+        return "signed in"
+    return "signed out"
+
+
 def main():
     if not os.path.isfile(STATIC_PAGE):
         sys.exit("Missing %s" % STATIC_PAGE)
     httpd = ThreadingHTTPServer((HOST, PORT), Handler)
     print("Reddit images listening on %s:%s" % (HOST, PORT))
+    print("Reddit account: %s" % auth_summary())
     httpd.serve_forever()
 
 

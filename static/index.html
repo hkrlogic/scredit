@@ -40,10 +40,83 @@
     }
 
     h1 {
-      margin: 0 0 12px;
+      margin: 0 0 4px;
       font-size: 1.25rem;
       font-weight: 650;
     }
+
+    .note {
+      margin: 0;
+      color: var(--muted);
+      font-size: 0.9rem;
+    }
+
+    h2 {
+      margin: 0;
+      font-size: 1.05rem;
+      font-weight: 650;
+    }
+
+    #account {
+      display: flex;
+      flex-direction: column;
+      align-items: flex-start;
+      gap: 8px;
+      margin-bottom: 12px;
+    }
+
+    #sign-in {
+      flex-direction: column;
+      align-items: flex-start;
+      max-width: 40rem;
+    }
+
+    .steps {
+      margin: 0;
+      padding-left: 1.25rem;
+      color: var(--muted);
+      font-size: 0.9rem;
+    }
+
+    .session-row {
+      display: flex;
+      gap: 8px;
+      width: min(100%, 520px);
+    }
+
+    .session-row input {
+      flex: 1;
+      width: auto;
+      min-width: 0;
+    }
+
+    #signed-in {
+      flex-wrap: wrap;
+      gap: 8px;
+      align-items: center;
+      margin: 0;
+    }
+
+    body[data-signed-in="yes"] #signed-in {
+      display: flex;
+    }
+
+    #account-status:empty { display: none; }
+
+    a.button-link {
+      display: inline-flex;
+      align-items: center;
+      min-height: 44px;
+      color: var(--focus);
+    }
+
+    body:not([data-signed-in="yes"]) #tools,
+    body:not([data-signed-in="yes"]) #grid,
+    body:not([data-signed-in="yes"]) #more {
+      display: none;
+    }
+
+    body[data-signed-in="yes"] #sign-in { display: none; }
 
     form {
       display: flex;
@@ -218,39 +291,88 @@
     #more { margin-top: 16px; }
 
     dialog {
+      flex-direction: column;
       border: 0;
       border-radius: 8px;
       padding: 16px;
-      width: min(960px, calc(100% - 24px));
-      max-height: calc(100% - 24px);
+      margin: auto;
+      background: var(--paper);
+      /* Same box for every picture, so Previous and Next stay put.
+         display is set only while open. A display rule on dialog itself
+         overrides the browser's hidden-until-open style. */
+      width: min(960px, calc(100vw - 24px));
+      height: min(900px, calc(100vh - 24px));
+      height: min(900px, calc(100dvh - 24px));
+      max-height: calc(100dvh - 24px);
+      overflow: hidden;
+    }
+
+    dialog[open] {
+      display: flex;
+    }
+
+    dialog:fullscreen,
+    dialog:-webkit-full-screen {
+      width: 100%;
+      height: 100%;
+      max-width: none;
+      max-height: none;
+      border-radius: 0;
     }
 
     dialog::backdrop { background: rgba(0, 0, 0, 0.72); }
 
+    .viewer-stage {
+      position: relative;
+      flex: 1 1 auto;
+      min-height: 0;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      margin-bottom: 12px;
+      border-radius: 6px;
+      background: #1c1917;
+      overflow: hidden;
+    }
+
     dialog img {
       display: block;
       max-width: 100%;
-      max-height: 70vh;
+      max-height: 100%;
       width: auto;
       height: auto;
-      margin: 0 auto 12px;
-      background: var(--wash);
+      object-fit: contain;
+      margin: 0;
     }
 
-    #viewer-group {
-      margin: 0 0 4px;
-      color: var(--muted);
-      font-size: 0.9rem;
+    .viewer-meta {
+      display: flex;
+      flex: 0 0 auto;
+      gap: 12px;
+      align-items: baseline;
+      height: 1.4em;
     }
 
-    #viewer-group:empty { display: none; }
+    #viewer-group,
+    #viewer-credit {
+      margin: 0;
+      line-height: 1.4;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
 
     #viewer-credit {
-      margin: 0 0 4px;
+      flex: 1 1 auto;
+      min-width: 0;
       font-size: 0.95rem;
     }
 
-    #viewer-credit:empty { display: none; }
+    #viewer-group {
+      flex: 0 0 auto;
+      color: var(--muted);
+      font-size: 0.9rem;
+    }
 
     button.tile .credit {
       display: block;
@@ -259,21 +381,38 @@
     }
 
     #viewer-title {
-      margin: 0 0 8px;
+      flex: 0 0 auto;
+      height: 2.8em;
+      margin: 4px 0 8px;
+      line-height: 1.4;
       display: -webkit-box;
-      -webkit-line-clamp: 3;
+      -webkit-line-clamp: 2;
       -webkit-box-orient: vertical;
       overflow: hidden;
     }
 
     #viewer-status {
-      min-height: 1.4em;
-      margin: 0 0 12px;
-      color: var(--muted);
+      position: absolute;
+      left: 50%;
+      bottom: 12px;
+      transform: translateX(-50%);
+      max-width: calc(100% - 24px);
+      margin: 0;
+      padding: 6px 10px;
+      border-radius: 6px;
+      background: rgba(28, 25, 23, 0.88);
+      color: #fafaf9;
+      font-size: 0.9rem;
+      line-height: 1.4;
+      text-align: center;
+      pointer-events: none;
     }
+
+    #viewer-status:empty { display: none; }
 
     .actions {
       display: flex;
+      flex: 0 0 auto;
       flex-wrap: wrap;
       gap: 8px;
       justify-content: flex-end;
@@ -284,6 +423,33 @@
   <main>
     <header>
       <h1 id="heading">Reddit images</h1>
+      <section id="account" aria-labelledby="account-heading">
+        <h2 id="account-heading">Reddit account</h2>
+        <p id="account-status" role="status"></p>
+        <form id="sign-in">
+          <p class="note">Reddit will not take a password from this server. Sign in in your browser, then paste the session cookie. It stays on this server and is not saved in the browser.</p>
+          <ol class="steps">
+            <li>Open Reddit and sign in.</li>
+            <li>In Developer Tools, open Application. In Safari, open Storage.</li>
+            <li>Under Cookies for reddit.com, copy the value of reddit_session.</li>
+          </ol>
+          <div>
+            <label for="session">Session cookie</label>
+            <div class="session-row">
+              <input id="session" name="session" type="password" autocomplete="off"
+                     autocapitalize="off" autocorrect="off" spellcheck="false"
+                     required minlength="20" maxlength="4096">
+              <button id="session-show" class="secondary" type="button" aria-pressed="false">Show</button>
+            </div>
+          </div>
+          <div class="actions">
+            <button id="sign-in-button" type="submit">Sign in</button>
+            <a class="button-link" href="https://www.reddit.com/login/" target="_blank" rel="noopener noreferrer">Open Reddit</a>
+          </div>
+        </form>
+        <p id="signed-in" hidden>Signed in to Reddit. <button id="sign-out" class="secondary" type="button">Sign out</button></p>
+      </section>
+      <div id="tools">
       <form id="finder">
         <fieldset class="kind">
           <legend>Search</legend>
@@ -302,20 +468,26 @@
       <p id="status" role="status"></p>
       <p id="wait" aria-hidden="true"></p>
       <button id="stop" class="secondary" type="button" hidden>Stop</button>
+      </div>
     </header>
     <div id="grid"></div>
     <button id="more" class="secondary" type="button" hidden>Load more</button>
   </main>
 
   <dialog id="viewer" aria-label="Picture">
-    <img id="viewer-img" alt="">
-    <p id="viewer-credit"></p>
-    <p id="viewer-group"></p>
+    <div class="viewer-stage">
+      <img id="viewer-img" alt="">
+      <p id="viewer-status" role="status"></p>
+    </div>
+    <div class="viewer-meta">
+      <p id="viewer-credit"></p>
+      <p id="viewer-group"></p>
+    </div>
     <p id="viewer-title"></p>
-    <p id="viewer-status" role="status"></p>
     <div class="actions">
       <button id="viewer-prev" class="secondary" type="button">Previous</button>
       <button id="viewer-next" class="secondary" type="button">Next</button>
+      <button id="viewer-full" class="secondary" type="button" aria-pressed="false">Full screen</button>
       <button id="viewer-save" type="button">Save</button>
       <button id="viewer-close" class="secondary" type="button">Close</button>
     </div>
@@ -323,7 +495,107 @@
 
   <script>
     // Pictures live in this tab only. Nothing is written to localStorage,
-    // sessionStorage, or a cookie. Closing the tab drops the grid.
+    // sessionStorage, or a cookie. The Reddit session stays on the server.
+    const signInForm = document.querySelector("#sign-in");
+    const sessionInput = document.querySelector("#session");
+    const sessionShow = document.querySelector("#session-show");
+    const signOutButton = document.querySelector("#sign-out");
+    const signedInLine = document.querySelector("#signed-in");
+    const accountStatus = document.querySelector("#account-status");
+    let csrf = "";
+
+    function showSignedIn(signedIn) {
+      document.body.dataset.signedIn = signedIn ? "yes" : "no";
+      signedInLine.hidden = !signedIn;
+      if (!signedIn) {
+        abandonSearch();
+        images = [];
+        after = "";
+        grid.replaceChildren();
+        heading.textContent = "Reddit images";
+        statusLine.textContent = "";
+      }
+    }
+
+    async function refreshAccount() {
+      accountStatus.textContent = "";
+      try {
+        const response = await fetch("/api/account", { cache: "no-store" });
+        const data = await response.json();
+        if (!response.ok) {
+          accountStatus.textContent = data.error || "Could not check the Reddit sign-in.";
+          showSignedIn(false);
+          return;
+        }
+        csrf = data.csrf || "";
+        showSignedIn(Boolean(data.signedIn));
+        if (!data.signedIn) sessionInput.focus();
+      } catch (error) {
+        accountStatus.textContent = "Could not check the Reddit sign-in.";
+        showSignedIn(false);
+      }
+    }
+
+    sessionShow.addEventListener("click", function () {
+      const hidden = sessionInput.type === "password";
+      sessionInput.type = hidden ? "text" : "password";
+      sessionShow.textContent = hidden ? "Hide" : "Show";
+      sessionShow.setAttribute("aria-pressed", hidden ? "true" : "false");
+      sessionInput.focus();
+    });
+
+    signInForm.addEventListener("submit", async function (event) {
+      event.preventDefault();
+      const button = document.querySelector("#sign-in-button");
+      button.disabled = true;
+      accountStatus.textContent = "Signing in…";
+      try {
+        const response = await fetch("/api/account/login", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ csrf: csrf, session: sessionInput.value })
+        });
+        const data = await response.json();
+        if (!response.ok) {
+          accountStatus.textContent = data.error || "Could not sign in.";
+          return;
+        }
+        sessionInput.value = "";
+        accountStatus.textContent = data.saved
+          ? ""
+          : "Signed in. This lasts until the server stops.";
+        showSignedIn(true);
+        nameInput.focus();
+      } catch (error) {
+        accountStatus.textContent = "Could not sign in.";
+      } finally {
+        button.disabled = false;
+      }
+    });
+
+    signOutButton.addEventListener("click", async function () {
+      signOutButton.disabled = true;
+      try {
+        const response = await fetch("/api/account/logout", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ csrf: csrf })
+        });
+        const data = await response.json();
+        if (!response.ok) {
+          accountStatus.textContent = data.error || "Could not sign out.";
+          return;
+        }
+        accountStatus.textContent = "Signed out.";
+        showSignedIn(false);
+        sessionInput.focus();
+      } catch (error) {
+        accountStatus.textContent = "Could not sign out.";
+      } finally {
+        signOutButton.disabled = false;
+      }
+    });
+
     const form = document.querySelector("#finder");
     const showButton = document.querySelector("#show");
     const clearButton = document.querySelector("#clear");
@@ -342,6 +614,7 @@
     const viewerStatus = document.querySelector("#viewer-status");
     const prevButton = document.querySelector("#viewer-prev");
     const nextButton = document.querySelector("#viewer-next");
+    const fullButton = document.querySelector("#viewer-full");
 
     // Reddit refuses a burst of listing calls. Each call is one page of posts.
     // The page asks for the next page on its own, waits between calls, and
@@ -395,6 +668,34 @@
     prevButton.addEventListener("click", function () { step(-1); });
     nextButton.addEventListener("click", function () { step(1); });
 
+    if (!(viewer.requestFullscreen || viewer.webkitRequestFullscreen)) {
+      fullButton.hidden = true;
+    }
+
+    fullButton.addEventListener("click", function () {
+      if (viewerIsFullscreen()) {
+        exitViewerFullscreen();
+        return;
+      }
+      const request = viewer.requestFullscreen || viewer.webkitRequestFullscreen;
+      let pending;
+      try {
+        pending = request.call(viewer);
+      } catch (error) {
+        viewerStatus.textContent = "Could not open full screen.";
+        return;
+      }
+      // Safari's older call does not return a promise.
+      if (pending && typeof pending.catch === "function") {
+        pending.catch(function () {
+          viewerStatus.textContent = "Could not open full screen.";
+        });
+      }
+    });
+
+    document.addEventListener("fullscreenchange", updateFullButton);
+    document.addEventListener("webkitfullscreenchange", updateFullButton);
+
     document.querySelector("#viewer-close").addEventListener("click", function () {
       viewer.close();
     });
@@ -404,6 +705,7 @@
     });
 
     viewer.addEventListener("close", function () {
+      exitViewerFullscreen();
       if (returnTile && returnTile.isConnected) returnTile.focus();
     });
 
@@ -430,6 +732,22 @@
 
       if (event.key.startsWith("Arrow")) moveTile(event);
     });
+
+    function viewerIsFullscreen() {
+      return document.fullscreenElement === viewer || document.webkitFullscreenElement === viewer;
+    }
+
+    function exitViewerFullscreen() {
+      if (!viewerIsFullscreen()) return;
+      const exit = document.exitFullscreen || document.webkitExitFullscreen;
+      if (exit) exit.call(document);
+    }
+
+    function updateFullButton() {
+      const on = viewerIsFullscreen();
+      fullButton.textContent = on ? "Exit full screen" : "Full screen";
+      fullButton.setAttribute("aria-pressed", on ? "true" : "false");
+    }
 
     function selectedKind() {
       const checked = document.querySelector('input[name="kind"]:checked');
@@ -578,6 +896,10 @@
 
         if (!response.ok) {
           const message = data.error || "Could not load images.";
+          if (data.signedIn === false) {
+            showSignedIn(false);
+            accountStatus.textContent = message;
+          }
           if (isRateLimit(message) && search.limitRetries < RATE_LIMIT_RETRIES) {
             search.limitRetries += 1;
             statusLine.textContent = "Reddit asked for a short wait. This page will be tried again.";
@@ -862,6 +1184,8 @@
         viewerStatus.textContent = "Could not save that image.";
       }
     }
+
+    refreshAccount();
   </script>
 </body>
 </html>

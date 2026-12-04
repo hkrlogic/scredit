@@ -5,7 +5,7 @@ RUN useradd --create-home --uid 10001 appuser
 WORKDIR /app
 COPY server.py /app/server.py
 COPY static /app/static
-RUN chown -R appuser:appuser /app
+RUN mkdir -p /app/data && chown -R appuser:appuser /app
 USER appuser
 
 EXPOSE 8080
