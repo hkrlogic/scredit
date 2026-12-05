@@ -1,6 +1,6 @@
 # Subreddit images
 
-One page. Enter a subreddit or a Reddit username, look at the images, and download the ones you want. A user search shows pictures from posts that account submitted. The page loads the next batch on its own, waits 30 seconds between batches, and stops at 200 pictures. Stop cancels the next batch and keeps the pictures already shown. Load more continues past that. The browser asks what to name the file.
+One page. Enter a subreddit or a Reddit username, look at the images, and download the ones you want. A user search shows pictures from posts that account submitted. After you sign in, the page lists the subreddits that account subscribes to. Choose one to show its pictures. The page loads the next batch on its own and stops at 200 pictures. Stop cancels the next batch and keeps the pictures already shown. Load more continues past that. The browser asks what to name the file.
 
 Reddit no longer serves those listings to a signed-out visitor. After the page login, sign in to Reddit on the page. The server keeps that session and reads listings as that account. The page login is still HTTP basic login. That username and password come from the environment, not from the image.
 

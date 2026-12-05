@@ -37,12 +37,31 @@
       z-index: 2;
       background: var(--wash);
       padding: 16px 0 12px;
+      border-bottom: 1px solid var(--line);
     }
 
-    h1 {
-      margin: 0 0 4px;
+    .appbar {
+      display: flex;
+      align-items: center;
+      justify-content: flex-start;
+      gap: 12px;
+      min-height: 52px;
+      margin-bottom: 8px;
+    }
+
+    .appbar h1 {
+      margin: 0;
+      min-width: 0;
+      flex: 1 1 auto;
       font-size: 1.25rem;
       font-weight: 650;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+
+    .appbar > button {
+      flex: 0 0 auto;
     }
 
     .note {
@@ -57,19 +76,18 @@
       font-weight: 650;
     }
 
-    #account {
-      display: flex;
-      flex-direction: column;
-      align-items: flex-start;
-      gap: 8px;
-      margin-bottom: 12px;
-    }
-
     #sign-in {
       flex-direction: column;
       align-items: flex-start;
       max-width: 40rem;
+      margin-bottom: 12px;
     }
+
+    #sign-in .actions {
+      justify-content: flex-start;
+    }
+
+    body[data-signed-in="yes"] #sign-in-button { display: none; }
 
     .steps {
       margin: 0;
@@ -90,15 +108,8 @@
       min-width: 0;
     }
 
-    #signed-in {
-      flex-wrap: wrap;
-      gap: 8px;
-      align-items: center;
-      margin: 0;
-    }
-
-    body[data-signed-in="yes"] #signed-in {
-      display: flex;
+    #account-status {
+      margin: 0 0 8px;
     }
 
     #account-status:empty { display: none; }
@@ -111,8 +122,7 @@
     }
 
     body:not([data-signed-in="yes"]) #tools,
-    body:not([data-signed-in="yes"]) #grid,
-    body:not([data-signed-in="yes"]) #more {
+    body:not([data-signed-in="yes"]) #workspace {
       display: none;
     }
 
@@ -123,6 +133,19 @@
       flex-wrap: wrap;
       gap: 8px;
       align-items: end;
+    }
+
+    #finder {
+      width: 100%;
+    }
+
+    #finder > div {
+      flex: 1 1 220px;
+      min-width: 0;
+    }
+
+    #finder > div input {
+      width: 100%;
     }
 
     label {
@@ -249,7 +272,7 @@
       display: grid;
       grid-template-columns: repeat(auto-fill, minmax(200px, 1fr));
       gap: 8px;
-      margin-top: 16px;
+      margin-top: 0;
     }
 
     button.tile {
@@ -289,6 +312,166 @@
     button.tile:focus-visible span { opacity: 1; }
 
     #more { margin-top: 16px; }
+
+    /* The list sits beside the pictures, under the sticky search bar.
+       A long subscription list scrolls inside itself so the pictures stay put. */
+    #workspace {
+      display: grid;
+      grid-template-columns: minmax(0, 1fr);
+      gap: 16px;
+      align-items: start;
+      margin-top: 16px;
+    }
+
+    #results { min-width: 0; }
+
+    #subs {
+      display: flex;
+      flex-direction: column;
+      align-items: stretch;
+      gap: 8px;
+      min-width: 0;
+    }
+
+    .subs-bar {
+      display: flex;
+      align-items: baseline;
+      justify-content: space-between;
+      gap: 12px;
+      min-height: 28px;
+    }
+
+    #subs-count {
+      margin: 0;
+      color: var(--muted);
+      font-size: 0.9rem;
+      font-variant-numeric: tabular-nums;
+      white-space: nowrap;
+    }
+
+    #subs-count:empty { display: none; }
+
+    .subs-filter input {
+      width: 100%;
+    }
+
+    #subs-status {
+      margin: 0;
+      color: var(--muted);
+      font-size: 0.9rem;
+    }
+
+    #subs-status:empty { display: none; }
+
+    #subs-retry {
+      align-self: flex-start;
+    }
+
+    #subs-list {
+      display: flex;
+      flex-direction: column;
+      gap: 2px;
+      max-height: 240px;
+      margin: 0;
+      padding: 4px;
+      overflow: auto;
+      overscroll-behavior: contain;
+      background: var(--paper);
+      border: 1px solid var(--line);
+      border-radius: 6px;
+    }
+
+    #subs-list[hidden] { display: none; }
+
+    .subs-empty {
+      margin: 0;
+      padding: 10px 8px;
+      color: var(--muted);
+      font-size: 0.9rem;
+    }
+
+    button.sub {
+      display: flex;
+      align-items: center;
+      justify-content: flex-start;
+      gap: 8px;
+      width: 100%;
+      min-width: 0;
+      min-height: 44px;
+      padding: 0 8px;
+      color: var(--ink);
+      background: transparent;
+      border: 0;
+      border-radius: 6px;
+      text-align: left;
+    }
+
+    button.sub:hover { background: var(--wash); }
+
+    button.sub[aria-current="true"],
+    button.sub[aria-current="true"]:hover {
+      color: #fff;
+      background: var(--ink);
+    }
+
+    button.sub:focus-visible { outline-offset: -2px; }
+
+    button.sub .sub-name {
+      min-width: 0;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+
+    button.sub .sub-flag {
+      flex: 0 0 auto;
+      color: var(--muted);
+      font-size: 0.75rem;
+      line-height: 1.2;
+      padding: 2px 6px;
+      border: 1px solid var(--line);
+      border-radius: 999px;
+    }
+
+    button.sub[aria-current="true"] .sub-flag {
+      color: #fafaf9;
+      border-color: #a8a29e;
+    }
+
+    @media (max-width: 720px) {
+      #finder {
+        display: grid;
+        grid-template-columns: 1fr 1fr;
+        align-items: stretch;
+      }
+
+      #finder .kind,
+      #finder > div {
+        grid-column: 1 / -1;
+      }
+
+      #finder .kind label {
+        flex: 1 1 0;
+        justify-content: center;
+      }
+
+      #finder button { width: 100%; }
+    }
+
+    @media (min-width: 880px) {
+      #workspace {
+        grid-template-columns: 300px minmax(0, 1fr);
+      }
+
+      #subs {
+        position: sticky;
+        top: calc(var(--header-block, 160px) + 8px);
+      }
+
+      #subs-list {
+        max-height: max(160px, calc(100dvh - var(--header-block, 160px) - 168px));
+      }
+    }
 
     dialog {
       flex-direction: column;
@@ -422,33 +605,32 @@
 <body>
   <main>
     <header>
-      <h1 id="heading">Reddit images</h1>
-      <section id="account" aria-labelledby="account-heading">
-        <h2 id="account-heading">Reddit account</h2>
-        <p id="account-status" role="status"></p>
-        <form id="sign-in">
-          <p class="note">Reddit will not take a password from this server. Sign in in your browser, then paste the session cookie. It stays on this server and is not saved in the browser.</p>
-          <ol class="steps">
-            <li>Open Reddit and sign in.</li>
-            <li>In Developer Tools, open Application. In Safari, open Storage.</li>
-            <li>Under Cookies for reddit.com, copy the value of reddit_session.</li>
-          </ol>
-          <div>
-            <label for="session">Session cookie</label>
-            <div class="session-row">
-              <input id="session" name="session" type="password" autocomplete="off"
-                     autocapitalize="off" autocorrect="off" spellcheck="false"
-                     required minlength="20" maxlength="4096">
-              <button id="session-show" class="secondary" type="button" aria-pressed="false">Show</button>
-            </div>
+      <div class="appbar">
+        <button id="sign-in-button" type="submit" form="sign-in">Sign in</button>
+        <button id="sign-out" class="secondary" type="button" hidden>Sign out</button>
+        <h1 id="heading">Reddit images</h1>
+      </div>
+      <p id="account-status" role="status"></p>
+      <form id="sign-in">
+        <p class="note">Reddit will not take a password from this server. Sign in in your browser, then paste the session cookie. It stays on this server and is not saved in the browser.</p>
+        <ol class="steps">
+          <li>Open Reddit and sign in.</li>
+          <li>In Developer Tools, open Application. In Safari, open Storage.</li>
+          <li>Under Cookies for reddit.com, copy the value of reddit_session.</li>
+        </ol>
+        <div>
+          <label for="session">Session cookie</label>
+          <div class="session-row">
+            <input id="session" name="session" type="password" autocomplete="off"
+                   autocapitalize="off" autocorrect="off" spellcheck="false"
+                   required minlength="20" maxlength="4096">
+            <button id="session-show" class="secondary" type="button" aria-pressed="false">Show</button>
           </div>
-          <div class="actions">
-            <button id="sign-in-button" type="submit">Sign in</button>
-            <a class="button-link" href="https://www.reddit.com/login/" target="_blank" rel="noopener noreferrer">Open Reddit</a>
-          </div>
-        </form>
-        <p id="signed-in" hidden>Signed in to Reddit. <button id="sign-out" class="secondary" type="button">Sign out</button></p>
-      </section>
+        </div>
+        <div class="actions">
+          <a class="button-link" href="https://www.reddit.com/login/" target="_blank" rel="noopener noreferrer">Open Reddit</a>
+        </div>
+      </form>
       <div id="tools">
       <form id="finder">
         <fieldset class="kind">
@@ -470,8 +652,26 @@
       <button id="stop" class="secondary" type="button" hidden>Stop</button>
       </div>
     </header>
-    <div id="grid"></div>
-    <button id="more" class="secondary" type="button" hidden>Load more</button>
+    <div id="workspace">
+      <section id="subs" aria-labelledby="subs-heading">
+        <div class="subs-bar">
+          <h2 id="subs-heading">Subscribed</h2>
+          <p id="subs-count"></p>
+        </div>
+        <div class="subs-filter">
+          <label for="subs-query">Filter</label>
+          <input id="subs-query" type="search" autocomplete="off" autocapitalize="off"
+                 autocorrect="off" spellcheck="false" placeholder="Name" enterkeyhint="search">
+        </div>
+        <p id="subs-status" role="status"></p>
+        <button id="subs-retry" class="secondary" type="button" hidden>Try again</button>
+        <div id="subs-list" hidden></div>
+      </section>
+      <div id="results">
+        <div id="grid"></div>
+        <button id="more" class="secondary" type="button" hidden>Load more</button>
+      </div>
+    </div>
   </main>
 
   <dialog id="viewer" aria-label="Picture">
@@ -500,21 +700,38 @@
     const sessionInput = document.querySelector("#session");
     const sessionShow = document.querySelector("#session-show");
     const signOutButton = document.querySelector("#sign-out");
-    const signedInLine = document.querySelector("#signed-in");
+    const signInButton = document.querySelector("#sign-in-button");
     const accountStatus = document.querySelector("#account-status");
+    const subsSection = document.querySelector("#subs");
+    const subsCount = document.querySelector("#subs-count");
+    const subsQuery = document.querySelector("#subs-query");
+    const subsStatus = document.querySelector("#subs-status");
+    const subsRetry = document.querySelector("#subs-retry");
+    const subsList = document.querySelector("#subs-list");
     let csrf = "";
+    let subscriptions = [];
+    let subsGeneration = 0;
+    let currentSubreddit = "";
 
     function showSignedIn(signedIn) {
+      const wasSignedIn = document.body.dataset.signedIn === "yes";
       document.body.dataset.signedIn = signedIn ? "yes" : "no";
-      signedInLine.hidden = !signedIn;
+      signOutButton.hidden = !signedIn;
       if (!signedIn) {
+        subsGeneration += 1;
+        subscriptions = [];
+        currentSubreddit = "";
+        subsQuery.value = "";
+        clearSubscriptionList();
         abandonSearch();
         images = [];
         after = "";
         grid.replaceChildren();
         heading.textContent = "Reddit images";
         statusLine.textContent = "";
+        return;
       }
+      if (!wasSignedIn) loadSubscriptions();
     }
 
     async function refreshAccount() {
@@ -536,6 +753,157 @@
       }
     }
 
+    function clearSubscriptionList() {
+      subsSection.removeAttribute("aria-busy");
+      subsCount.textContent = "";
+      subsStatus.textContent = "";
+      subsRetry.hidden = true;
+      subsQuery.disabled = false;
+      subsList.hidden = true;
+      subsList.replaceChildren();
+    }
+
+    function memberHint(sub) {
+      const parts = [];
+      if (sub.title && sub.title.toLowerCase() !== sub.name.toLowerCase()) parts.push(sub.title);
+      if (typeof sub.subscribers === "number") {
+        parts.push(sub.subscribers.toLocaleString() + " members");
+      }
+      return parts.join(" · ");
+    }
+
+    function renderSubscriptions() {
+      const query = subsQuery.value.trim().toLowerCase();
+      const visible = subscriptions.filter(function (sub) {
+        if (!query) return true;
+        const title = (sub.title || "").toLowerCase();
+        return sub.name.toLowerCase().indexOf(query) !== -1 || title.indexOf(query) !== -1;
+      });
+      subsCount.textContent = subscriptions.length
+        ? (query ? visible.length + " of " + subscriptions.length : String(subscriptions.length))
+        : "";
+      subsList.replaceChildren();
+      if (!subscriptions.length) {
+        subsList.hidden = true;
+        return;
+      }
+      subsList.hidden = false;
+      if (!visible.length) {
+        const empty = document.createElement("p");
+        empty.className = "subs-empty";
+        empty.textContent = "No subreddits match that filter.";
+        subsList.append(empty);
+        return;
+      }
+      const selected = currentSubreddit.toLowerCase();
+      visible.forEach(function (sub) {
+        const button = document.createElement("button");
+        button.type = "button";
+        button.className = "sub";
+        if (selected && sub.name.toLowerCase() === selected) {
+          button.setAttribute("aria-current", "true");
+        }
+        const hint = memberHint(sub);
+        if (hint) button.title = hint;
+
+        const name = document.createElement("span");
+        name.className = "sub-name";
+        name.textContent = "r/" + sub.name;
+        button.append(name);
+        if (sub.over18) {
+          const flag = document.createElement("span");
+          flag.className = "sub-flag";
+          flag.textContent = "18+";
+          button.append(flag);
+        }
+        button.addEventListener("click", function () {
+          chooseSubreddit(sub.name);
+        });
+        subsList.append(button);
+      });
+    }
+
+    function showSubscriptionError(message) {
+      subsSection.removeAttribute("aria-busy");
+      subsQuery.disabled = false;
+      subsCount.textContent = "";
+      subsStatus.textContent = message;
+      subsRetry.hidden = false;
+      subsList.hidden = true;
+      subsList.replaceChildren();
+    }
+
+    async function loadSubscriptions() {
+      const generation = ++subsGeneration;
+      subsSection.setAttribute("aria-busy", "true");
+      subsStatus.textContent = "Loading subscribed subreddits…";
+      subsRetry.hidden = true;
+      subsQuery.disabled = true;
+      subsList.hidden = true;
+      subsList.replaceChildren();
+      try {
+        const response = await fetch("/api/subscriptions", { cache: "no-store" });
+        const data = await response.json();
+        if (generation !== subsGeneration) return;
+        if (!response.ok) {
+          if (data.signedIn === false) {
+            showSignedIn(false);
+            accountStatus.textContent = data.error || "Sign in to Reddit to load images.";
+            return;
+          }
+          showSubscriptionError(data.error || "Could not load subscribed subreddits.");
+          return;
+        }
+        subscriptions = Array.isArray(data.subreddits) ? data.subreddits : [];
+        subsSection.removeAttribute("aria-busy");
+        subsQuery.disabled = false;
+        subsRetry.hidden = true;
+        renderSubscriptions();
+        if (data.truncated) {
+          subsStatus.textContent = "Showing the first " + subscriptions.length + " subscribed subreddits.";
+        } else if (!subscriptions.length) {
+          subsStatus.textContent = "This account is not subscribed to any subreddits.";
+        } else {
+          subsStatus.textContent = "";
+        }
+      } catch (error) {
+        if (generation !== subsGeneration) return;
+        showSubscriptionError("Could not load subscribed subreddits.");
+      }
+    }
+
+    function chooseSubreddit(name) {
+      const subreddit = document.querySelector('input[name="kind"][value="subreddit"]');
+      if (subreddit && !subreddit.checked) {
+        subreddit.checked = true;
+        applyKind();
+      }
+      nameInput.value = name;
+      loadImages(true);
+    }
+
+    subsQuery.addEventListener("input", renderSubscriptions);
+    subsRetry.addEventListener("click", loadSubscriptions);
+    subsQuery.addEventListener("keydown", function (event) {
+      if (event.key !== "Enter" && event.key !== "ArrowDown") return;
+      const first = subsList.querySelector("button.sub");
+      if (!first) return;
+      event.preventDefault();
+      if (event.key === "Enter") first.click();
+      else first.focus();
+    });
+    subsList.addEventListener("keydown", function (event) {
+      if (event.key !== "ArrowDown" && event.key !== "ArrowUp") return;
+      const buttons = Array.from(subsList.querySelectorAll("button.sub"));
+      const index = buttons.indexOf(document.activeElement);
+      if (index < 0) return;
+      const next = event.key === "ArrowDown" ? index + 1 : index - 1;
+      if (next < 0 || next >= buttons.length) return;
+      event.preventDefault();
+      event.stopPropagation();
+      buttons[next].focus();
+    });
+
     sessionShow.addEventListener("click", function () {
       const hidden = sessionInput.type === "password";
       sessionInput.type = hidden ? "text" : "password";
@@ -546,8 +914,7 @@
 
     signInForm.addEventListener("submit", async function (event) {
       event.preventDefault();
-      const button = document.querySelector("#sign-in-button");
-      button.disabled = true;
+      signInButton.disabled = true;
       accountStatus.textContent = "Signing in…";
       try {
         const response = await fetch("/api/account/login", {
@@ -569,7 +936,7 @@
       } catch (error) {
         accountStatus.textContent = "Could not sign in.";
       } finally {
-        button.disabled = false;
+        signInButton.disabled = false;
       }
     });
 
@@ -616,12 +983,14 @@
     const nextButton = document.querySelector("#viewer-next");
     const fullButton = document.querySelector("#viewer-full");
 
-    // Reddit refuses a burst of listing calls. Each call is one page of posts.
-    // The page asks for the next page on its own, waits between calls, and
-    // stops near 200 pictures. Stop cancels the next page and keeps the
-    // pictures already shown. Load more raises that stop and continues.
+    // Each call is one page of posts. The next page loads on its own, in the
+    // background, and stops near 200 pictures. Stop cancels that next page
+    // and keeps the pictures already shown. Load more raises the stop.
+    // A countdown is not shown. The server already spaces the Reddit calls.
+    // The longer wait is only used after Reddit itself asks for one.
     const MAX_PICTURES = 200;
-    const PAGE_GAP_MS = 30000;
+    const NEXT_PAGE_MS = 1500;
+    const RATE_LIMIT_MS = 20000;
     const RATE_LIMIT_RETRIES = 2;
 
     let images = [];
@@ -631,11 +1000,6 @@
     let loadGeneration = 0;
     let activeSearch = null;
     let waitTimer = null;
-    let countdownTimer = null;
-    // Reddit refuses a second listing if it follows the previous one too closely.
-    // A new search waits out that gap instead of failing and then recovering.
-    let lastListingAt = 0;
-    let listingBusy = false;
 
     document.querySelectorAll('input[name="kind"]').forEach(function (input) {
       input.addEventListener("change", function () {
@@ -643,6 +1007,8 @@
         // pictures and the page that was about to load.
         abandonSearch();
         nameInput.value = "";
+        currentSubreddit = "";
+        renderSubscriptions();
         applyKind();
       });
     });
@@ -659,7 +1025,7 @@
       activeSearch.goal = images.length + MAX_PICTURES;
       activeSearch.limitRetries = 0;
       moreButton.hidden = true;
-      statusLine.textContent = "Loading more pictures, one page at a time.";
+      statusLine.textContent = "Loading more pictures.";
       scheduleNext(activeSearch);
     });
 
@@ -773,9 +1139,7 @@
 
     function clearWaitTimers() {
       if (waitTimer) clearTimeout(waitTimer);
-      if (countdownTimer) clearInterval(countdownTimer);
       waitTimer = null;
-      countdownTimer = null;
     }
 
     function cancelScheduledLoad() {
@@ -807,39 +1171,15 @@
       if (viewer.open) viewer.close();
     }
 
-    // The countdown is not a live region. The status line announces once
-    // when a page finishes, so a screen reader is not told every second.
-    function scheduleNext(search, retrying, delayMs) {
+    // The next page is quiet. Stop still cancels it. A ticking countdown is
+    // not shown, because a signed-in listing does not need one.
+    function scheduleNext(search, retrying) {
       clearWaitTimers();
-      const waitFor = typeof delayMs === "number" ? delayMs : PAGE_GAP_MS;
-      let seconds = Math.max(1, Math.ceil(waitFor / 1000));
-      const waitLine = document.querySelector("#wait");
-      let lead = "Next page in ";
-      if (retrying) lead = "Trying again in ";
-      else if (!after) lead = "Starting in ";
-
-      function paint() {
-        waitLine.textContent = lead + seconds + (seconds === 1 ? " second." : " seconds.");
-      }
-
-      paint();
+      const waitFor = retrying ? RATE_LIMIT_MS : NEXT_PAGE_MS;
       stopButton.hidden = false;
-      countdownTimer = setInterval(function () {
-        if (search.generation !== loadGeneration) return;
-        seconds -= 1;
-        if (seconds <= 0) {
-          clearInterval(countdownTimer);
-          countdownTimer = null;
-          return;
-        }
-        paint();
-      }, 1000);
       waitTimer = setTimeout(function () {
         waitTimer = null;
-        clearInterval(countdownTimer);
-        countdownTimer = null;
         if (search.generation !== loadGeneration) return;
-        waitLine.textContent = "";
         loadImages(false);
       }, waitFor);
     }
@@ -858,27 +1198,20 @@
           goal: MAX_PICTURES,
           limitRetries: 0
         };
+        currentSubreddit = activeSearch.user ? "" : activeSearch.name;
+        const fromList = document.activeElement && document.activeElement.closest("#subs-list");
+        renderSubscriptions();
+        const current = subsList.querySelector('[aria-current="true"]');
+        if (current) {
+          current.scrollIntoView({ block: "nearest" });
+          if (fromList) current.focus();
+        }
         showSearchTarget(activeSearch);
       }
       const search = activeSearch;
       if (!search || search.generation !== loadGeneration) return;
 
       const paging = !fresh && Boolean(after);
-      if (!paging) {
-        const since = lastListingAt ? Date.now() - lastListingAt : PAGE_GAP_MS;
-        // A listing still in flight has not recorded its finish time yet.
-        // Recheck shortly instead of sending a second request beside it.
-        if (listingBusy || since + 500 < PAGE_GAP_MS) {
-          const remaining = PAGE_GAP_MS - since;
-          const delay = listingBusy ? Math.max(1000, Math.min(PAGE_GAP_MS, remaining)) : remaining;
-          statusLine.textContent = "Reddit needs a short pause between searches.";
-          showButton.disabled = false;
-          scheduleNext(search, false, delay);
-          return;
-        }
-      }
-
-      listingBusy = true;
       showButton.disabled = true;
       moreButton.disabled = true;
       moreButton.hidden = true;
@@ -930,9 +1263,7 @@
 
         const keepGoing = Boolean(after) && count < search.goal;
         if (keepGoing) {
-          statusLine.textContent = count
-            ? "Loaded " + count + " " + pictureWord(count) + ". The next page loads after a short wait."
-            : "No pictures in that batch. Checking the next page after a short wait.";
+          statusLine.textContent = count ? "" : "No pictures in that batch.";
           scheduleNext(search);
           return;
         }
@@ -948,12 +1279,11 @@
         if (!paging) resetGrid();
         else moreButton.hidden = !after;
       } finally {
-        listingBusy = false;
-        lastListingAt = Date.now();
+        // A newer search owns the buttons. This finished call must not
+        // re-enable them or hide Stop out from under it.
         if (search.generation === loadGeneration) {
           showButton.disabled = false;
           moreButton.disabled = false;
-          // A countdown still owns the next page. Stop stays up for that wait.
           if (!waitTimer) stopButton.hidden = true;
         }
       }
@@ -1007,6 +1337,8 @@
     function resetPage() {
       abandonSearch();
       nameInput.value = "";
+      currentSubreddit = "";
+      renderSubscriptions();
       const subreddit = document.querySelector('input[name="kind"][value="subreddit"]');
       if (subreddit) subreddit.checked = true;
       applyKind();
@@ -1183,6 +1515,14 @@
       } catch (error) {
         viewerStatus.textContent = "Could not save that image.";
       }
+    }
+
+    const pageHeader = document.querySelector("header");
+    if (window.ResizeObserver && pageHeader) {
+      const headerSize = new ResizeObserver(function () {
+        document.documentElement.style.setProperty("--header-block", pageHeader.offsetHeight + "px");
+      });
+      headerSize.observe(pageHeader);
     }
 
     refreshAccount();

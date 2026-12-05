@@ -39,7 +39,7 @@ ALLOWED_IMAGE_HOSTS = {
     "external-preview.redd.it",
 }
 DIRECT_HOSTS = {"i.redd.it", "i.imgur.com"}
-REDDIT_HOSTS = {"old.reddit.com", "www.reddit.com", "reddit.com"}
+REDDIT_HOSTS = {"old.reddit.com", "www.reddit.com", "reddit.com", "oauth.reddit.com"}
 IMAGE_URL = re.compile(
     r"https://(?:i\.redd\.it|i\.imgur\.com|preview\.redd\.it|external-preview\.redd\.it)/[^\s\"'<>]+",
     re.IGNORECASE,
@@ -48,12 +48,20 @@ SUBREDDIT_NAME = re.compile(r"[A-Za-z0-9_]{2,21}")
 # Reddit usernames are 3–20 characters and may include a hyphen.
 USER_NAME = re.compile(r"[A-Za-z0-9_-]{3,20}")
 AFTER_TOKEN = re.compile(r"t3_[a-z0-9]+")
+# A subreddit listing page continues with the subreddit's full name, not a post id.
+SUBREDDIT_FULLNAME = re.compile(r"t5_[a-z0-9]{1,16}")
+MAX_SUBSCRIPTION_PAGES = 30
+MAX_SUBSCRIPTION_TITLE = 140
 
-# One listing at a time. The page waits 30 seconds between pages and stops
-# near 200 pictures. This floor only keeps two clicks from leaving together.
-# The account token stays in memory. Nothing here is written to disk.
+# One listing at a time. Five seconds between Reddit calls is what keeps a
+# second search from being refused. The page asks immediately; the wait is
+# here. The account token stays in memory. Nothing here is written to disk.
+LISTING_GAP = 5.0
 listing_lock = threading.Lock()
 last_listing_at = 0.0
+# Stops two subscription walks at once. Image listings use listing_lock
+# and can start between subscription pages.
+subscription_load_lock = threading.Lock()
 
 BROWSER_HEADERS = {
     "User-Agent": (
@@ -477,7 +485,8 @@ def query_string(after, include_raw):
     return urllib.parse.urlencode(query)
 
 
-def load_json(url, missing, refused, headers=None):
+def load_listing_payload(url, missing, refused, headers=None):
+    """The JSON object for one Reddit listing. Callers decide what to keep."""
     try:
         final_url, content_type, body = open_url(
             url, headers or listing_headers(), RedditRedirect(), MAX_LISTING_BYTES
@@ -498,7 +507,11 @@ def load_json(url, missing, refused, headers=None):
         if payload.get("error") == 403:
             raise ListingError(refused)
         raise ListingError(payload.get("message") or refused)
-    return images_from_json(payload)
+    return payload
+
+
+def load_json(url, missing, refused, headers=None):
+    return images_from_json(load_listing_payload(url, missing, refused, headers))
 
 
 def load_rss(url, missing):
@@ -612,12 +625,16 @@ class AccountStore:
         value = normalize_session(raw)
         with self._lock:
             self._session = value
-            return self._write(value)
+            saved = self._write(value)
+        # A new cookie may be a different account. Drop the old name list.
+        subscription_cache.clear()
+        return saved
 
     def sign_out(self):
         with self._lock:
             self._session = ""
             self._erase()
+        subscription_cache.clear()
 
     def _load(self):
         try:
@@ -703,8 +720,10 @@ def request_access_token():
         "grant_type": "password",
         "username": username,
         "password": password,
-        # read is enough to list posts. The token cannot post or vote.
-        "scope": "read",
+        # read lists posts. mysubreddits lists this account's communities.
+        # The token cannot post or vote. It is kept in memory only, so a
+        # restart is what drops an older token that lacked mysubreddits.
+        "scope": "read mysubreddits",
     }).encode("utf-8")
     headers = {
         "Authorization": "Basic " + basic,
@@ -825,6 +844,25 @@ def signed_out_message(mode):
     )
 
 
+def call_listing(load):
+    """Run one Reddit listing, LISTING_GAP seconds after the previous one.
+
+    The wait happens before the lock is taken, so an image search can start
+    between subscription pages. The lock covers the call, so two listings
+    are never in flight together.
+    """
+    global last_listing_at
+    while True:
+        with listing_lock:
+            wait = LISTING_GAP - (time.time() - last_listing_at)
+            if wait <= 0:
+                try:
+                    return load()
+                finally:
+                    last_listing_at = time.time()
+        time.sleep(wait)
+
+
 def fetch_listing(name, after, kind="subreddit"):
     """Read one page of images for a subreddit or a user's posts.
 
@@ -832,7 +870,6 @@ def fetch_listing(name, after, kind="subreddit"):
     search reads submitted posts only, which is where their pictures are.
     The result is not stored.
     """
-    global last_listing_at
     mode = reddit_auth_mode()
     after = normalize_after(after)
     if kind == "user":
@@ -853,29 +890,207 @@ def fetch_listing(name, after, kind="subreddit"):
     def load():
         return load_json(url, missing, refused, reddit_listing_headers(mode))
 
-    with listing_lock:
-        wait = 1.1 - (time.time() - last_listing_at)
-        if wait > 0:
-            time.sleep(wait)
-        try:
+    try:
+        images, next_after = call_listing(lambda: load_respecting_limit(load))
+    except AuthRejected:
+        if mode == "oauth":
+            # The hour-long token may have expired between the check and the call.
+            token_cache.invalidate()
             try:
-                images, next_after = load_respecting_limit(load)
+                images, next_after = call_listing(lambda: load_respecting_limit(load))
             except AuthRejected:
-                if mode == "oauth":
-                    # The hour-long token may have expired between the check and the call.
-                    token_cache.invalidate()
-                    try:
-                        images, next_after = load_respecting_limit(load)
-                    except AuthRejected:
-                        raise ListingError(signed_out_message(mode))
-                else:
-                    account.sign_out()
-                    raise SignedOut(signed_out_message(mode))
-            except TryNext as error:
-                raise ListingError(str(error) or failed)
-            return {"images": images, "after": next_after}
-        finally:
-            last_listing_at = time.time()
+                raise ListingError(signed_out_message(mode))
+        else:
+            account.sign_out()
+            raise SignedOut(signed_out_message(mode))
+    except TryNext as error:
+        raise ListingError(str(error) or failed)
+    return {"images": images, "after": next_after}
+
+
+def plain_text(value, limit):
+    """One line of Reddit text, capped so a listing cannot flood the page."""
+    if not isinstance(value, str):
+        return ""
+    text = " ".join(value.split())
+    if len(text) <= limit:
+        return text
+    return text[:limit].rstrip()
+
+
+def subscription_url(mode, after):
+    """One page of communities the signed-in account subscribes to."""
+    query = {"limit": "100", "raw_json": "1"}
+    if after:
+        query["after"] = after
+    encoded = urllib.parse.urlencode(query)
+    if mode == "oauth":
+        return "https://oauth.reddit.com/subreddits/mine/subscriber?" + encoded
+    return "https://old.reddit.com/subreddits/mine/subscriber.json?" + encoded
+
+
+def rows_from_subscriptions(payload):
+    """Subreddit names from one page of the account's subscriptions.
+
+    Followed user profiles appear here as u_name. Those are accounts, not
+    communities, so they are left out. A cursor that is not a subreddit id
+    is dropped instead of being sent back to Reddit.
+    """
+    if not isinstance(payload, dict):
+        raise ListingError("Reddit did not return subscribed subreddits.")
+    data = payload.get("data")
+    if not isinstance(data, dict):
+        raise ListingError("Reddit did not return subscribed subreddits.")
+    children = data.get("children") or []
+    if not isinstance(children, list):
+        raise ListingError("Reddit did not return subscribed subreddits.")
+    rows = []
+    for child in children:
+        if not isinstance(child, dict):
+            continue
+        item = child.get("data")
+        if not isinstance(item, dict):
+            continue
+        name = item.get("display_name")
+        if not isinstance(name, str) or name.startswith("u_"):
+            continue
+        if not SUBREDDIT_NAME.fullmatch(name):
+            continue
+        # bool is an int in Python. A flag must not become a member count.
+        subscribers = item.get("subscribers")
+        if isinstance(subscribers, bool) or not isinstance(subscribers, int) or subscribers < 0:
+            subscribers = None
+        rows.append({
+            "name": name,
+            "title": plain_text(item.get("title"), MAX_SUBSCRIPTION_TITLE),
+            "subscribers": subscribers,
+            "over18": item.get("over18") is True,
+        })
+    # An empty cursor is the end of the list. A cursor that is not a
+    # subreddit id is dropped, and the caller marks the list as cut off.
+    raw_after = data.get("after")
+    if raw_after in (None, ""):
+        return rows, "", False
+    if not isinstance(raw_after, str) or not SUBREDDIT_FULLNAME.fullmatch(raw_after):
+        return rows, "", True
+    return rows, raw_after, False
+
+
+class SubscriptionCache:
+    """The signed-in account's communities, kept until sign-out.
+
+    A generation stops a walk that started before sign-out from storing
+    that account's names for the next one.
+    """
+
+    def __init__(self):
+        self._lock = threading.Lock()
+        self._generation = 0
+        self._ready = False
+        self._payload = None
+
+    def generation(self):
+        with self._lock:
+            return self._generation
+
+    def get(self):
+        with self._lock:
+            if not self._ready:
+                return None
+            return self._payload
+
+    def store(self, generation, payload):
+        with self._lock:
+            if generation != self._generation:
+                return False
+            self._payload = payload
+            self._ready = True
+            return True
+
+    def clear(self):
+        with self._lock:
+            self._generation += 1
+            self._ready = False
+            self._payload = None
+
+
+subscription_cache = SubscriptionCache()
+
+
+def walk_subscriptions():
+    """Read every subscription page. Each page is one paced listing call."""
+    mode = reddit_auth_mode()
+    collected = []
+    seen = set()
+    after = ""
+    truncated = False
+    auth_retried = False
+    missing = "Could not load subscribed subreddits."
+    refused = "Reddit refused the subscribed subreddits."
+
+    def read_page(url):
+        def load():
+            return load_listing_payload(url, missing, refused, reddit_listing_headers(mode))
+        return call_listing(lambda: load_respecting_limit(load))
+
+    for _page in range(MAX_SUBSCRIPTION_PAGES):
+        url = subscription_url(mode, after)
+        try:
+            payload = read_page(url)
+        except AuthRejected:
+            if mode == "oauth" and not auth_retried:
+                # The hour-long token may have expired between pages.
+                token_cache.invalidate()
+                auth_retried = True
+                try:
+                    payload = read_page(url)
+                except AuthRejected:
+                    raise ListingError(signed_out_message(mode))
+            elif mode == "oauth":
+                raise ListingError(signed_out_message(mode))
+            else:
+                account.sign_out()
+                raise SignedOut(signed_out_message(mode))
+        except TryNext as error:
+            detail = str(error)
+            if "403" in detail:
+                raise ListingError(refused)
+            raise ListingError(detail or missing)
+        rows, after, dropped = rows_from_subscriptions(payload)
+        for row in rows:
+            key = row["name"].casefold()
+            if key in seen:
+                continue
+            seen.add(key)
+            collected.append(row)
+        if dropped or not after:
+            truncated = dropped
+            break
+    else:
+        # The cap was reached and Reddit still had another page.
+        truncated = True
+
+    collected.sort(key=lambda row: row["name"].casefold())
+    return {"subreddits": collected, "truncated": truncated}
+
+
+def fetch_subscriptions():
+    """Every community the signed-in account subscribes to.
+
+    Reddit returns at most 100 names per call. The list is remembered in
+    memory until sign-out, so a reload does not walk Reddit again.
+    """
+    cached = subscription_cache.get()
+    if cached is not None:
+        return cached
+    with subscription_load_lock:
+        cached = subscription_cache.get()
+        if cached is not None:
+            return cached
+        generation = subscription_cache.generation()
+        payload = walk_subscriptions()
+        subscription_cache.store(generation, payload)
+        return payload
 
 
 def full_size_url(url):
@@ -989,6 +1204,9 @@ class Handler(BaseHTTPRequestHandler):
         if path.path == "/api/account":
             # The token lets the page post a sign-in. It is not the Reddit cookie.
             self.send_json(200, {"signedIn": account.signed_in(), "csrf": APP_CSRF})
+            return
+        if path.path == "/api/subscriptions":
+            self.send_json(200, fetch_subscriptions())
             return
         if path.path == "/api/list":
             params = urllib.parse.parse_qs(path.query)
